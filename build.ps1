@@ -47,7 +47,8 @@ $manifest = @{
     launcher_asset = "4sAutoMonitorPC.exe"
     launcher_sha256 = $launcherHash
 } | ConvertTo-Json
-$manifest | Set-Content (Join-Path $updateDir "manifest.json") -Encoding UTF8
+$manifestPath = Join-Path $updateDir "manifest.json"
+[System.IO.File]::WriteAllText($manifestPath, $manifest, (New-Object System.Text.UTF8Encoding($false)))
 
 $zip = Join-Path $releaseRoot "4sAutoMonitorPC-$version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }

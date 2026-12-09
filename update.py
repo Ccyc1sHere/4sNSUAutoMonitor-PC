@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -82,7 +83,8 @@ def _json_asset(url: str) -> dict:
             "User-Agent": UA,
         })
         if resp.status_code == 200:
-            data = resp.json()
+            text = resp.content.decode("utf-8-sig", "ignore")
+            data = json.loads(text)
             return data if isinstance(data, dict) else {}
     except Exception:
         pass
