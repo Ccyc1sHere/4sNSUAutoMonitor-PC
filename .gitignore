@@ -1,0 +1,45 @@
+# Python 缓存与编译产物
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+
+# PyInstaller 构建产物
+build/
+dist/
+*.spec
+*.exe
+
+# 运行日志与临时文件
+logs/
+*.log
+*.tmp
+*.bak
+smoke*.png
+
+# 本地运行时配置（正常位于 %APPDATA%\4sAutoNotice）
+config.json
+session.json
+state.json
+detail_cache.json
+
+# 本地密钥/环境变量
+.env
+.env.*
+!.env.example
+
+# IDE / 系统文件
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
