@@ -45,7 +45,10 @@ def selftest() -> int:
     try:
         from config import dpapi_protect, dpapi_unprotect
         from crypto import encrypt_password, aes_ecb_pkcs7_encrypt
+        from update import compare_versions
         assert notify.ICON_PATH.exists(), f"图标缺失：{notify.ICON_PATH}"
+        assert compare_versions("1.1.0", "1.0.1") > 0
+        assert compare_versions("v1.0.0", "1.1.0") < 0
         encrypted = encrypt_password("selftest")
         assert encrypted and len(encrypted) > 8
         assert aes_ecb_pkcs7_encrypt('{"x":1,"y":5}', "0123456789abcdef")

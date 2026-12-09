@@ -13,13 +13,13 @@ from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
-from pathlib import Path
 
 from config import Config, LOG_DIR
+from paths import ASSETS_DIR
 
 log = logging.getLogger("4sAutoNotice")
 
-ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
+ICON_PATH = ASSETS_DIR / "icon.ico"
 POWERSHELL_AUMID = ("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"
                     "\\WindowsPowerShell\\v1.0\\powershell.exe")
 

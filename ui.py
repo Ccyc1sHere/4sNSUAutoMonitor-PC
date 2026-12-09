@@ -3,20 +3,25 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
 from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from PIL import Image, ImageTk
 
 import notify
+import update
 from client import PlatformClient
 from config import Config
 from monitor import Monitor
+from version import APP_VERSION
 
 log = logging.getLogger("4sAutoNotice")
 
@@ -1188,6 +1193,21 @@ class SettingsDialog(tk.Toplevel):
         self.lbl_test = tk.Label(test_row, text="", bg=WHITE, fg=SECONDARY, font=(FONT, 8))
         self.lbl_test.pack(side=tk.LEFT, padx=10)
 
+        self._section(inner, "软件更新")
+        box = self._box(inner)
+        update_row = tk.Frame(box, bg=WHITE)
+        update_row.pack(fill=tk.X, padx=14, pady=8)
+        tk.Label(update_row, text=f"当前版本 v{APP_VERSION}", bg=WHITE, fg=TEXT,
+                 font=(FONT, 9)).pack(side=tk.LEFT)
+        self.btn_check_update = tk.Button(
+            update_row, text="检查更新", bd=0, bg=BG, fg=PRIMARY,
+            font=(FONT, 9, "bold"), cursor="hand2", padx=12, pady=4,
+            command=self.check_update)
+        self.btn_check_update.pack(side=tk.RIGHT)
+        self.lbl_update_status = tk.Label(box, text="", bg=WHITE, fg=SECONDARY,
+                                          font=(FONT, 8), anchor="w")
+        self.lbl_update_status.pack(fill=tk.X, padx=14, pady=(0, 10))
+
         self._section(inner, "其他")
         box = self._box(inner)
         self._check_row(box, "关闭窗口时最小化到托盘", self.var_tray)
@@ -1225,6 +1245,169 @@ class SettingsDialog(tk.Toplevel):
         except Exception:
             pass
         return "break"
+
+    def check_update(self):
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo(
+                "软件更新",
+                "自动更新仅支持打包后的 exe。\n源码运行时请手动替换程序。")
+            return
+        if not update.can_self_update():
+            messagebox.showinfo(
+                "软件更新",
+                "当前程序所在目录不可写，无法自动替换。\n"
+                "请把 exe 放到用户目录（例如桌面或 D 盘）后再试。")
+            return
+        self.btn_check_update.configure(state=tk.DISABLED, text="检查中...")
+        self.lbl_update_status.configure(text="正在检查 GitHub Release...", fg=SECONDARY)
+
+        def work():
+            info = update.check_for_update(APP_VERSION)
+            self.after(0, lambda: self._on_update_checked(info))
+        threading.Thread(target=work, daemon=True, name="UpdateCheck").start()
+
+    def _on_update_checked(self, info):
+        try:
+            self.btn_check_update.configure(state=tk.NORMAL, text="检查更新")
+        except Exception:
+            return
+        if info.no_release:
+            self.lbl_update_status.configure(text=info.error, fg=HINT)
+            messagebox.showinfo("软件更新", "PC 仓库还没有发布正式 Release。")
+            return
+        if info.error:
+            self.lbl_update_status.configure(text=info.error, fg=RED)
+            messagebox.showerror("检查更新失败", info.error)
+            return
+        if not info.available:
+            self.lbl_update_status.configure(
+                text=f"已是最新版本 v{APP_VERSION}", fg=GREEN)
+            messagebox.showinfo("软件更新", f"当前已是最新版本 v{APP_VERSION}。")
+            return
+        size = f"{info.app_size / 1024 / 1024:.2f} MB" if info.app_size else "未知"
+        notes = (info.notes or "暂无更新说明").strip()
+        if len(notes) > 1200:
+            notes = notes[:1200] + "..."
+        launcher_note = ""
+        if info.launcher_required:
+            launcher_note = (
+                f"\n注意：此版本需要新版启动器（当前 v{info.current_launcher}，"
+                f"需要 v{info.min_launcher}）。\n更新时会同时替换启动器并重启。\n")
+        self.lbl_update_status.configure(
+            text=f"发现新版本 v{info.version}", fg=PRIMARY)
+        if messagebox.askyesno(
+                "发现新版本",
+                f"新版本：v{info.version}\n"
+                f"程序包：{info.app_name}\n"
+                f"大小：{size}\n"
+                f"{launcher_note}\n"
+                f"更新说明：\n{notes}\n\n"
+                "是否下载并更新？"):
+            self._download_update(info)
+
+    def _download_update(self, info):
+        win = tk.Toplevel(self)
+        win.title("下载更新")
+        win.geometry("440x150")
+        win.resizable(False, False)
+        win.configure(bg=WHITE)
+        win.transient(self)
+        win.grab_set()
+        tk.Label(win, text=f"正在下载 v{info.version}", bg=WHITE, fg=TEXT,
+                 font=(FONT, 10, "bold")).pack(pady=(20, 8))
+        bar = ttk.Progressbar(win, maximum=100, length=380)
+        bar.pack(padx=24)
+        status = tk.Label(win, text="0%", bg=WHITE, fg=SECONDARY, font=(FONT, 9))
+        status.pack(pady=6)
+        cancel = threading.Event()
+
+        def close():
+            cancel.set()
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        tk.Button(win, text="取消", bd=0, bg=BG, fg=SECONDARY, font=(FONT, 9),
+                  cursor="hand2", padx=12, pady=3, command=close).pack(pady=(0, 8))
+        win.protocol("WM_DELETE_WINDOW", close)
+
+        def progress(percent):
+            def apply():
+                if not win.winfo_exists():
+                    return
+                bar.configure(value=percent)
+                status.configure(text=f"{percent}%")
+            try:
+                self.after(0, apply)
+            except Exception:
+                pass
+
+        def status_text(text):
+            try:
+                self.after(0, lambda: win.winfo_exists() and status.configure(text=text))
+            except Exception:
+                pass
+
+        def work():
+            try:
+                if info.launcher_required:
+                    app_path = update.download_app(
+                        info, lambda p: progress(int(p * 0.7)), cancel)
+                    status_text("正在下载启动器...")
+                    launcher_path = update.download_launcher(
+                        info, lambda p: progress(70 + int(p * 0.3)), cancel)
+                else:
+                    app_path = update.download_app(info, progress, cancel)
+                    launcher_path = None
+            except update.DownloadCancelled:
+                self.after(0, lambda w=win: self._download_cancelled(w))
+            except Exception as exc:
+                self.after(0, lambda w=win, e=exc: self._download_failed(w, e))
+            else:
+                self.after(0, lambda w=win, a=app_path, l=launcher_path:
+                           self._download_done(w, a, l))
+        threading.Thread(target=work, daemon=True, name="UpdateDownload").start()
+
+    def _download_cancelled(self, win):
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        self.lbl_update_status.configure(text="已取消下载", fg=HINT)
+
+    def _download_failed(self, win, exc):
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        messagebox.showerror("下载更新失败", str(exc))
+        self.lbl_update_status.configure(text="下载失败", fg=RED)
+
+    def _download_done(self, win, app_path, launcher_path):
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        extra = "将同时更新启动器。\n" if launcher_path else ""
+        if not messagebox.askyesno(
+                "下载完成",
+                "更新包已下载完成。\n" + extra +
+                "是否立即关闭程序、替换并重启？"):
+            self.lbl_update_status.configure(text="更新包已下载，可在下次启动前手动替换", fg=GOLD)
+            return
+        if not update.can_self_update():
+            messagebox.showinfo("软件更新", "当前不是启动器运行模式，无法自动替换。")
+            return
+        try:
+            update.apply_update_and_restart(
+                Path(app_path),
+                Path(launcher_path) if launcher_path else None,
+                os.getpid())
+        except Exception as exc:
+            messagebox.showerror("启动更新失败", str(exc))
+            return
+        self.destroy()
+        self.app.on_quit()
 
     def _section(self, parent, title):
         tk.Label(parent, text=title, bg=BG, fg=HINT, font=(FONT, 9, "bold"),
