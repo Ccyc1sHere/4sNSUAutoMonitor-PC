@@ -4,3 +4,6 @@ cryptography>=42.0.0
 pystray>=0.19.5
 win11toast>=0.35
 pyinstaller>=6.3
+pywebview==4.4.1
+tkwebview2==3.5.0
+pythonnet>=3.0.0

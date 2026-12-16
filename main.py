@@ -4,6 +4,13 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+
+# WebView2 需要主线程为 STA；必须在导入 tkinter / pythonnet 之前调用
+try:
+    ctypes.windll.ole32.CoInitializeEx(None, 0x2)
+except Exception:
+    pass
+
 import tkinter as tk
 
 import notify
@@ -78,6 +85,17 @@ def main() -> int:
         return selftest()
     if "--toast-test" in sys.argv:
         return 0 if notify.show_toast("4s活动监控", "打包版 Win11 弹窗测试") else 1
+    if "--webview-selftest" in sys.argv:
+        try:
+            import clr  # noqa: F401
+            import webview.platforms.edgechromium  # noqa: F401
+            import tkwebview2.tkwebview2  # noqa: F401
+            from webview.platforms.winforms import _is_chromium
+            log.info("webview selftest ok, chromium=%s", _is_chromium())
+            return 0
+        except Exception:
+            log.exception("webview selftest failed")
+            return 1
     if not acquire_single_instance():
         ctypes.windll.user32.MessageBoxW(
             None, "4s活动监控电脑端已经在运行。\n请查看右下角托盘图标。",

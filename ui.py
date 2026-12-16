@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import queue
@@ -125,8 +126,17 @@ class MainWindow:
         self._email_status = "未发送"
         self._pulse = False
         self.current_page = "monitor"
-        self._web_auto_opened = set()
+        self._web_mode = "portal"
         self._web_current_url = PLATFORM_HOME_URL
+        self._web_target_url = PLATFORM_HOME_URL
+        self.web_widget = None
+        self.web_core = None
+        self._web_core_ready = False
+        self._web_loaded_ok = False
+        self._web_failed_state = False
+        self._web_init_started = 0.0
+        self._web_nav_started = 0.0
+        self._web_last_src = ""
         self._auth_state = ("valid" if cfg.logged_in and not cfg.session_expired
                             else ("expired" if cfg.session_expired else "logged_out"))
 
@@ -321,40 +331,54 @@ class MainWindow:
             tab.set_selected(key == self.current_page)
 
     def _build_web_page(self):
-        card = tk.Frame(self.web_page, bg=WHITE, highlightbackground=BORDER,
-                        highlightthickness=1)
-        card.pack(fill=tk.X, padx=24, pady=24)
-        self.lbl_web_title = tk.Label(card, text="", bg=WHITE, fg=TEXT,
-                                      font=(FONT, 16, "bold"), anchor="w")
-        self.lbl_web_title.pack(fill=tk.X, padx=22, pady=(20, 6))
-        self.lbl_web_desc = tk.Label(card, text="", bg=WHITE, fg=SECONDARY,
-                                     font=(FONT, 10), justify="left", anchor="w",
-                                     wraplength=920)
-        self.lbl_web_desc.pack(fill=tk.X, padx=22)
-        url_box = tk.Frame(card, bg=BG, highlightbackground=BORDER, highlightthickness=1)
-        url_box.pack(fill=tk.X, padx=22, pady=(14, 4))
-        self.lbl_web_url = tk.Label(url_box, text="", bg=BG, fg=PRIMARY,
+        bar = tk.Frame(self.web_page, bg=WHITE, highlightbackground=BORDER,
+                       highlightthickness=1)
+        bar.pack(fill=tk.X, padx=20, pady=(10, 0))
+        btn_style = dict(height=30, radius=15, bg="#EEF1F6", fg=TEXT,
+                         hover_bg="#E2E7F0", parent_bg=WHITE, font=(FONT, 10))
+        RoundedButton(bar, "←", self._web_go_back, width=36, **btn_style).pack(
+            side=tk.LEFT, padx=(10, 4), pady=8)
+        RoundedButton(bar, "→", self._web_go_forward, width=36, **btn_style).pack(
+            side=tk.LEFT, padx=4, pady=8)
+        RoundedButton(bar, "刷新", self._web_reload, width=54, **btn_style).pack(
+            side=tk.LEFT, padx=4, pady=8)
+        self.lbl_web_title = tk.Label(bar, text="", bg=WHITE, fg=TEXT,
+                                      font=(FONT, 10, "bold"))
+        self.lbl_web_title.pack(side=tk.LEFT, padx=(10, 6))
+        self.lbl_web_url = tk.Label(bar, text="", bg=WHITE, fg=SECONDARY,
                                     font=(FONT, 9), anchor="w")
-        self.lbl_web_url.pack(fill=tk.X, padx=10, pady=8)
-        row = tk.Frame(card, bg=WHITE)
-        row.pack(fill=tk.X, padx=22, pady=(14, 8))
-        self.btn_web_open = RoundedButton(row, "在浏览器打开", self._open_web,
-                                          width=150, height=38, radius=12,
-                                          bg=PRIMARY, fg="#FFFFFF", hover_bg="#1A4FC7",
-                                          parent_bg=WHITE, font=(FONT, 10, "bold"))
-        self.btn_web_open.pack(side=tk.LEFT)
-        RoundedButton(row, "复制链接", self._copy_web_url, width=100, height=38,
-                      radius=12, bg="#EEF1F6", fg=SECONDARY, hover_bg="#E2E7F0",
-                      parent_bg=WHITE, font=(FONT, 10)).pack(side=tk.LEFT, padx=10)
-        self.lbl_web_status = tk.Label(card, text="", bg=WHITE, fg=HINT,
-                                       font=(FONT, 9), justify="left", anchor="w",
-                                       wraplength=920)
-        self.lbl_web_status.pack(fill=tk.X, padx=22, pady=(4, 18))
-        tk.Label(self.web_page,
-                 text="平台页面为完整 Web 应用，使用系统默认浏览器打开可正常登录、查看全部内容、下载附件。\n"
-                      "如果浏览器中未登录，请使用与电脑端相同的账号登录一次；浏览器会保持登录状态。",
-                 bg=BG, fg=HINT, font=(FONT, 9), justify="left", anchor="w").pack(
-            fill=tk.X, padx=26, pady=(0, 10))
+        self.lbl_web_url.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        RoundedButton(bar, "浏览器备用打开", self._open_external_web,
+                      width=108, height=30, radius=15, bg="#EEF1F6", fg=SECONDARY,
+                      hover_bg="#E2E7F0", parent_bg=WHITE,
+                      font=(FONT, 8)).pack(side=tk.RIGHT, padx=(0, 10), pady=8)
+
+        self.web_host = tk.Frame(self.web_page, bg=WHITE)
+        self.web_host.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 10))
+
+        self.web_loading = tk.Frame(self.web_host, bg=WHITE)
+        tk.Label(self.web_loading, text="正在加载平台页面...", bg=WHITE, fg=SECONDARY,
+                 font=(FONT, 11)).pack(pady=(90, 8))
+        self.lbl_web_status = tk.Label(self.web_loading, text="", bg=WHITE, fg=HINT,
+                                       font=(FONT, 9), wraplength=760, justify="center")
+        self.lbl_web_status.pack()
+        self.web_loading.pack(fill=tk.BOTH, expand=True)
+
+        self.web_fallback = tk.Frame(self.web_host, bg=WHITE)
+        self.lbl_web_fallback = tk.Label(self.web_fallback, text="", bg=WHITE,
+                                         fg=SECONDARY, font=(FONT, 10),
+                                         justify="center", wraplength=760)
+        self.lbl_web_fallback.pack(pady=(80, 14))
+        row = tk.Frame(self.web_fallback, bg=WHITE)
+        row.pack()
+        RoundedButton(row, "重试内嵌加载", self._retry_embedded_web, width=140,
+                      height=36, radius=18, bg=PRIMARY, fg="#FFFFFF",
+                      hover_bg="#1A4FC7", parent_bg=WHITE,
+                      font=(FONT, 9, "bold")).pack(side=tk.LEFT, padx=6)
+        RoundedButton(row, "在系统浏览器打开", self._open_external_web, width=150,
+                      height=36, radius=18, bg="#EEF1F6", fg=SECONDARY,
+                      hover_bg="#E2E7F0", parent_bg=WHITE,
+                      font=(FONT, 9)).pack(side=tk.LEFT, padx=6)
 
     def switch_page(self, key: str):
         if key not in self.page_tabs or key == self.current_page:
@@ -377,46 +401,279 @@ class MainWindow:
         if key == "achievement":
             title = "我的成就"
             url = PLATFORM_ACHIEVEMENT_URL
-            desc = "查看平台“我的成就”页面：素质活动、学分与获奖记录等完整内容。"
         else:
             title = "平台首页"
             url = PLATFORM_HOME_URL
-            desc = "查看东软智慧教育平台首页及该页面下的全部栏目与子页面。"
+        self._web_mode = key
+        self._web_target_url = url
         self._web_current_url = url
+        self._web_last_src = ""
         self.lbl_web_title.configure(text=title)
-        self.lbl_web_desc.configure(text=desc)
         self.lbl_web_url.configure(text=url)
-        self.lbl_web_status.configure(text="平台页面已准备就绪；点击“在浏览器打开”可随时重新打开。", fg=HINT)
-        if key not in self._web_auto_opened:
-            self._web_auto_opened.add(key)
-            self.root.after(150, lambda k=key, u=url:
-                            self._open_web(u) if self.current_page == k else None)
+        if self._web_failed_state:
+            self._retry_embedded_web()
+            return
+        if self.web_widget is None:
+            self._start_web_widget()
+        elif self.web_core is not None:
+            self._push_tokens_and_load(url)
 
-    def _open_web(self, url: str | None = None):
-        target = url or self._web_current_url
+    def _start_web_widget(self):
+        self._web_failed_state = False
+        self.web_fallback.pack_forget()
+        self.web_loading.pack(fill=tk.BOTH, expand=True)
+        self.lbl_web_status.configure(text="正在初始化内嵌浏览器 WebView2...")
+        if self.web_widget is not None:
+            try:
+                self.web_widget.destroy()
+            except Exception:
+                pass
+            self.web_widget = None
+            self.web_core = None
+        self._web_core_ready = False
+        self._web_loaded_ok = False
         try:
-            ok = webbrowser.open(target, new=2)
+            self.web_host.update_idletasks()
+            self.root.update_idletasks()
         except Exception:
-            ok = False
-        if ok:
-            self.lbl_web_status.configure(text=f"已在浏览器打开：{target}", fg=GREEN)
-            self.toast.show("已在浏览器打开平台页面", "info", 2400)
+            pass
+        try:
+            from tkwebview2.tkwebview2 import WebView2, have_runtime
+        except Exception as exc:
+            log.exception("tkwebview2 导入失败")
+            self._web_fail("内嵌浏览器组件加载失败：" + str(exc))
+            return
+        try:
+            if not have_runtime():
+                raise RuntimeError("missing runtime")
+        except Exception:
+            self._web_fail("未检测到 Microsoft Edge WebView2 Runtime，无法内嵌显示平台页面。")
+            return
+        try:
+            width = max(500, self.web_host.winfo_width() or 900)
+            height = max(360, self.web_host.winfo_height() or 520)
+            wv = WebView2(self.web_host, width, height)
+            wv.pack(fill=tk.BOTH, expand=True)
+            self.web_widget = wv
+            self._web_init_started = time.time()
+            self.web_loading.pack_forget()
+            self._poll_web_core()
+        except Exception as exc:
+            log.exception("WebView2 创建失败")
+            self._web_fail("内嵌浏览器初始化失败：" + str(exc))
+
+    def _poll_web_core(self):
+        wv = self.web_widget
+        if wv is None:
+            return
+        core = getattr(wv, "core", None)
+        if core is not None and not self._web_core_ready:
+            self._web_core_ready = True
+            self.web_core = core
+            try:
+                core.AddScriptToExecuteOnDocumentCreatedAsync(self._build_token_js())
+            except Exception:
+                pass
+            try:
+                wv.event_new_window(self._on_web_new_window)
+            except Exception:
+                pass
+            url = self._web_target_url
+            self.root.after(200, lambda: self._push_tokens_and_load(url))
+            self._poll_web_url()
+            return
+        if not self._web_core_ready and time.time() - self._web_init_started > 15:
+            self._web_fail("内嵌浏览器初始化超时（WebView2 未响应）。")
+            return
+        if not self._web_core_ready:
+            self.root.after(200, self._poll_web_core)
+
+    def _push_tokens_and_load(self, url: str):
+        core = self.web_core
+        if core is None:
+            return
+        self._web_target_url = url
+        self._web_current_url = url
+        self._web_last_src = ""
+        self._web_loaded_ok = False
+        self._web_nav_started = time.time()
+        self.lbl_web_url.configure(text=url)
+        try:
+            core.ExecuteScriptAsync(self._build_token_js())
+        except Exception:
+            pass
+        self.root.after(120, lambda: self._navigate_web(url))
+
+    def _navigate_web(self, url: str):
+        wv = self.web_widget
+        if wv is None:
+            return
+        try:
+            self.lbl_web_status.configure(text="正在加载 " + url)
+            wv.load_url(url)
+        except Exception as exc:
+            log.warning("WebView2 导航失败：%s", exc)
+
+    def _poll_web_url(self):
+        wv = self.web_widget
+        if wv is None:
+            return
+        core = self.web_core
+        if core is not None:
+            try:
+                src = str(core.Source or "")
+            except Exception:
+                src = ""
+            if src.startswith("http"):
+                self._web_loaded_ok = True
+                if src != self._web_last_src:
+                    self._web_last_src = src
+                    self._web_current_url = src
+                    try:
+                        self.lbl_web_url.configure(text=src)
+                    except Exception:
+                        pass
+                try:
+                    self.web_loading.pack_forget()
+                except Exception:
+                    pass
+            elif (not self._web_loaded_ok and self._web_nav_started
+                  and time.time() - self._web_nav_started > 18):
+                self._web_fail("内嵌页面加载超时，WebView2 没有响应。")
+                return
+        self.root.after(500, self._poll_web_url)
+
+    def _on_web_new_window(self, sender, args):
+        try:
+            args.Handled = True
+            uri = str(args.Uri)
+            if uri.startswith("http"):
+                self.root.after(0, lambda u=uri: self._push_tokens_and_load(u))
+        except Exception:
+            pass
+
+    def _web_go_back(self):
+        core = self.web_core
+        if core is None:
+            if self._web_failed_state:
+                self._retry_embedded_web()
+            return
+        try:
+            if core.CanGoBack:
+                core.GoBack()
+        except Exception:
+            pass
+
+    def _web_go_forward(self):
+        core = self.web_core
+        if core is None:
+            return
+        try:
+            if core.CanGoForward:
+                core.GoForward()
+        except Exception:
+            pass
+
+    def _web_reload(self):
+        if self.current_page == "monitor":
+            return
+        core = self.web_core
+        if core is not None:
+            try:
+                core.Reload()
+                return
+            except Exception:
+                pass
+        if self._web_failed_state or self.web_widget is None:
+            self._retry_embedded_web()
         else:
-            self.lbl_web_status.configure(text="无法自动打开浏览器，请复制链接后手动打开。", fg=RED)
-            self.toast.show("无法打开浏览器，请复制链接后手动打开", "warning", 3200)
+            self._push_tokens_and_load(self._web_target_url)
+
+    def _web_fail(self, message: str):
+        log.warning("内嵌平台页面失败：%s", message)
+        self._web_failed_state = True
+        try:
+            self.web_loading.pack_forget()
+        except Exception:
+            pass
+        if self.web_widget is not None:
+            try:
+                self.web_widget.destroy()
+            except Exception:
+                pass
+        self.web_widget = None
+        self.web_core = None
+        self._web_core_ready = False
+        try:
+            self.lbl_web_fallback.configure(
+                text=message + "\n\n可以点击“重试内嵌加载”；如果仍失败，再使用系统浏览器备用打开。")
+            self.web_fallback.pack(fill=tk.BOTH, expand=True)
+        except Exception:
+            pass
+
+    def _retry_embedded_web(self):
+        self._web_failed_state = False
+        try:
+            self.web_fallback.pack_forget()
+        except Exception:
+            pass
+        self._start_web_widget()
+
+    def _open_external_web(self):
+        target = self._web_current_url
+        try:
+            if self.web_core is not None:
+                src = str(self.web_core.Source or "")
+                if src.startswith("http"):
+                    target = src
+        except Exception:
+            pass
+        try:
+            webbrowser.open(target, new=2)
+            self.toast.show("已在系统浏览器打开（备用方式）", "info", 2200)
+        except Exception:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(target)
+                self.toast.show("无法打开浏览器，链接已复制", "warning", 2600)
+            except Exception:
+                pass
 
     def _copy_web_url(self):
+        target = self._web_current_url
+        try:
+            if self.web_core is not None:
+                src = str(self.web_core.Source or "")
+                if src.startswith("http"):
+                    target = src
+        except Exception:
+            pass
         try:
             self.root.clipboard_clear()
-            self.root.clipboard_append(self._web_current_url)
-            self.lbl_web_status.configure(text="链接已复制到剪贴板", fg=GREEN)
+            self.root.clipboard_append(target)
             self.toast.show("链接已复制", "success", 1800)
         except Exception:
             pass
 
+    def _build_token_js(self) -> str:
+        data = {
+            "access": self.cfg.access_token,
+            "refresh": self.cfg.refresh_token,
+            "tenant": self.cfg.tenant_id,
+            "tenantName": self.cfg.session.get("tenant_name", ""),
+            "username": self.cfg.get("username") or self.cfg.session.get("username", ""),
+        }
+        payload = json.dumps(data, ensure_ascii=True)
+        return ("(function(){var d=" + payload + ";"
+                "function put(k,v){if(v===undefined||v===null||v==='')return;"
+                "try{localStorage.setItem(k,JSON.stringify({c:Date.now(),e:4102444800000,v:JSON.stringify(String(v))}));}catch(e){}}"
+                "try{put('ACCESS_TOKEN',d.access);put('REFRESH_TOKEN',d.refresh);"
+                "put('TENANT_ID',d.tenant);put('TENANT_NAME',d.tenantName);put('userName',d.username);}catch(e){}"
+                "return 'ok';})()")
+
     def on_refresh_clicked(self):
         if self.current_page != "monitor":
-            self._open_web()
+            self._web_reload()
             return
         self.refresh()
 

@@ -18,6 +18,14 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole `
   --collect-all win11toast `
   --collect-all PIL `
   --collect-all cryptography `
+  --hidden-import tkwebview2.tkwebview2 `
+  --hidden-import webview.platforms.edgechromium `
+  --hidden-import webview.platforms.winforms `
+  --hidden-import clr `
+  --collect-all webview `
+  --collect-all tkwebview2 `
+  --collect-all pythonnet `
+  --collect-all clr_loader `
   launcher.py
 
 $releaseRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "release_pc"
