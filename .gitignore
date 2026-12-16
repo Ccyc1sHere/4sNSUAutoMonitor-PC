@@ -43,3 +43,7 @@ detail_cache.json
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地界面/测试截图
+webview_test.png
+ui_*.png
