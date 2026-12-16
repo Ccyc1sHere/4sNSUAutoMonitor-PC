@@ -29,6 +29,7 @@ def start_tray(ui: MainWindow, cfg: Config):
             pystray.MenuItem(
                 lambda item: "恢复监控" if not cfg.get("monitor_enabled", True) else "暂停监控",
                 lambda: ui.queue.put(("action", "toggle"))),
+            pystray.MenuItem("账号", lambda: ui.queue.put(("action", "account"))),
             pystray.MenuItem("设置", lambda: ui.queue.put(("action", "settings"))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", lambda: ui.queue.put(("action", "quit"))),

@@ -252,7 +252,7 @@ def apply_update_and_restart(new_app: Path, new_launcher: Path | None = None,
     updater = launcher_path
     if new_launcher:
         # 运行中的 launcher 自身无法被覆盖，复制一份到临时目录执行替换。
-        updater = Path(tempfile.gettempdir()) / "4sAutoMonitorPC-updater.exe"
+        updater = Path(tempfile.gettempdir()) / f"4sAutoMonitorPC-updater-{pid}.exe"
         shutil.copy2(launcher_path, updater)
 
     args = [

@@ -52,8 +52,20 @@ class Monitor:
         self._thread = None
 
     def scan_now(self):
+        if not self.cfg.logged_in or self.cfg.session_expired:
+            self._wake.set()
+            return
+        if not self.cfg.get("monitor_enabled", True):
+            self._next_scan = 0
+            self._emit_state("监控已暂停")
+            return
+        self._next_scan = 0
         self._wake.set()
         self._emit_state("立即扫描")
+
+    def wake(self):
+        """唤醒循环重新评估状态（暂停/恢复/设置变更）。"""
+        self._wake.set()
 
     def is_running(self):
         return bool(self._thread and self._thread.is_alive())
@@ -68,28 +80,45 @@ class Monitor:
         while not self._stop.is_set():
             try:
                 if not self.cfg.logged_in:
+                    self._next_scan = 0
                     self._emit_state("未登录")
                     self._wait(5)
                     continue
                 if self.cfg.session_expired:
+                    self._next_scan = 0
                     self._emit_state("登录已失效")
                     self._wait(10)
                     continue
                 if not self.cfg.get("monitor_enabled", True):
+                    self._next_scan = 0
                     self._emit_state("监控已暂停")
                     self._wait(5)
                     continue
                 if not self._in_window():
+                    self._next_scan = 0
                     self._emit_state("不在扫描时段")
                     self._wait(300)
                     continue
 
+                self._next_scan = 0
                 self._emit_state("正在扫描")
                 started = time.time()
                 result = self._scan()
                 self._last_result = result
                 self._notify(result)
                 self._flush_pending_email()
+
+                # 扫描期间可能被暂停/退出登录/被顶下线，必须立即停止倒计时
+                if not self.cfg.logged_in or self.cfg.session_expired or result.get("expired"):
+                    self._next_scan = 0
+                    self._emit_state("登录已失效" if self.cfg.session_expired else "未登录")
+                    self._wait(5)
+                    continue
+                if not self.cfg.get("monitor_enabled", True):
+                    self._next_scan = 0
+                    self._emit_state("监控已暂停")
+                    self._wait(5)
+                    continue
 
                 interval = max(1, int(self.cfg.get("interval_min", 5))) * 60
                 if result.get("error"):
@@ -102,6 +131,7 @@ class Monitor:
                 self._wait(delay)
             except Exception as exc:
                 log.exception("扫描循环异常，已忽略并继续：%s", exc)
+                self._next_scan = 0
                 self._emit_state("扫描异常，稍后重试")
                 self._wait(60)
         log.info("扫描线程退出")

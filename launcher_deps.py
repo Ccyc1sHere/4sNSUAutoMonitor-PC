@@ -36,6 +36,7 @@ import logging.handlers
 import pathlib
 import queue
 import re
+import shutil
 import smtplib
 import ssl
 import subprocess

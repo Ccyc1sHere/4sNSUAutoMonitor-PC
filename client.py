@@ -205,6 +205,25 @@ class PlatformClient:
         self.cfg.update_tokens(access, data.get("refreshToken") or refresh)
         return True
 
+    def check_session(self) -> dict:
+        """轻量会话检查：只拉 1 条活动，用于 15 秒内发现被其他端顶下线。"""
+        if not self.cfg.access_token:
+            return {"ok": False, "expired": False}
+        url = (API + "/activities/info/activitySquare"
+               "?current=1&size=1&total=0&status=&activityName=")
+        resp = self._request("GET", url)
+        if self.cfg.session_expired or resp.status == 401:
+            return {"ok": False, "expired": True}
+        if not resp.ok:
+            return {"ok": False, "expired": False, "error": resp.error}
+        code = self._int(resp.json.get("code"), -1)
+        if code in (401, 302):
+            self.cfg.mark_expired()
+            return {"ok": False, "expired": True}
+        if code in (0, 200):
+            return {"ok": True, "expired": False}
+        return {"ok": False, "expired": False}
+
     # ------------------------------------------------------------ activities
     def fetch_activities(self) -> FetchResult:
         url = (API + "/activities/info/activitySquare"

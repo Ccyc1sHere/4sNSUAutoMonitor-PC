@@ -145,6 +145,14 @@ def main() -> int:
         _log("app.pyz 运行失败：\n" + traceback.format_exc())
         if backup.exists():
             _log("尝试回退 app.pyz.bak")
+            # 清理刚从损坏的 app.pyz 导入的模块，避免回退时仍使用半加载代码
+            for name, module in list(sys.modules.items()):
+                try:
+                    f = str(getattr(module, "__file__", "") or "")
+                except Exception:
+                    continue
+                if str(app) in f:
+                    sys.modules.pop(name, None)
             try:
                 return _run(backup)
             except Exception:
