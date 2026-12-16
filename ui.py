@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -41,6 +42,8 @@ GREEN = "#16A085"
 RED = "#E74C3C"
 BORDER = "#EBEEF5"
 CARD_HOVER = "#F7FAFF"
+PLATFORM_HOME_URL = "https://study.nsu.edu.cn/index"
+PLATFORM_ACHIEVEMENT_URL = "https://study.nsu.edu.cn/qualityActive/myAchievement"
 
 SORT_LABELS = ["活动开始时间（早→晚）", "活动开始时间（晚→早）",
                "发布时间（新→旧）", "发布时间（旧→新）"]
@@ -121,6 +124,9 @@ class MainWindow:
         self._monitor_status = "未启动"
         self._email_status = "未发送"
         self._pulse = False
+        self.current_page = "monitor"
+        self._web_auto_opened = set()
+        self._web_current_url = PLATFORM_HOME_URL
         self._auth_state = ("valid" if cfg.logged_in and not cfg.session_expired
                             else ("expired" if cfg.session_expired else "logged_out"))
 
@@ -180,11 +186,43 @@ class MainWindow:
                                          hover_bg="#5588F5", parent_bg=PRIMARY,
                                          font=(FONT, 9), radius=17)
         self.btn_account.pack(side=tk.RIGHT, padx=4)
-        self.btn_refresh = RoundedButton(header, "刷新", self.refresh, width=116,
+        self.btn_refresh = RoundedButton(header, "刷新", self.on_refresh_clicked, width=116,
                                          height=34, bg="#3B74F0", fg="#FFFFFF",
                                          hover_bg="#5588F5", parent_bg=PRIMARY,
                                          font=(FONT, 9, "bold"), radius=17)
         self.btn_refresh.pack(side=tk.RIGHT, padx=4)
+
+        # 主页面顶部切换：活动监控 / 我的成就 / 平台首页
+        nav = tk.Frame(self.root, bg=WHITE, height=46,
+                       highlightbackground=BORDER, highlightthickness=1)
+        nav.pack(fill=tk.X)
+        nav.pack_propagate(False)
+        self.page_tabs = {}
+        for idx, (key, label) in enumerate((("monitor", "活动监控"),
+                                            ("achievement", "我的成就"),
+                                            ("portal", "平台首页"))):
+            tab = PillTab(nav, label, lambda _t, k=key: self.switch_page(k),
+                          parent_bg=WHITE, width=116, height=34)
+            tab.pack(side=tk.LEFT, padx=(14 if idx == 0 else 4, 0), pady=5)
+            self.page_tabs[key] = tab
+
+        # 底部状态栏（先于页面容器 pack）
+        footer = tk.Frame(self.root, bg=WHITE, height=40,
+                          highlightbackground=BORDER, highlightthickness=1)
+        footer.pack(fill=tk.X, side=tk.BOTTOM)
+        footer.pack_propagate(False)
+        self.lbl_footer = tk.Label(footer, text="监控未启动", bg=WHITE, fg=SECONDARY,
+                                   font=(FONT, 9), anchor="w")
+        self.lbl_footer.pack(side=tk.LEFT, padx=16)
+        tk.Label(footer, text=f"v{APP_VERSION} · 右键托盘可后台运行", bg=WHITE,
+                 fg=HINT, font=(FONT, 8)).pack(side=tk.RIGHT, padx=16)
+
+        # 页面容器
+        self.page_host = tk.Frame(self.root, bg=BG)
+        self.page_host.pack(fill=tk.BOTH, expand=True)
+        self.monitor_page = tk.Frame(self.page_host, bg=BG)
+        self.monitor_page.pack(fill=tk.BOTH, expand=True)
+        self.web_page = tk.Frame(self.page_host, bg=BG)
 
         # 登录失效/未登录横幅
         self.banner = tk.Frame(self.root, bg="#FDECEC")
@@ -198,7 +236,7 @@ class MainWindow:
         self.btn_banner.pack(side=tk.RIGHT, padx=(4, 12), pady=5)
 
         # 统计卡片
-        self.stats_frame = tk.Frame(self.root, bg=BG)
+        self.stats_frame = tk.Frame(self.monitor_page, bg=BG)
         self.stats_frame.pack(fill=tk.X, padx=20, pady=(14, 6))
         for i in range(4):
             self.stats_frame.grid_columnconfigure(i, weight=1)
@@ -209,7 +247,7 @@ class MainWindow:
         self.lbl_stat_email, _ = self._stat_card(self.stats_frame, 3, "邮件通知", "—", GOLD)
 
         # 工具栏
-        toolbar = tk.Frame(self.root, bg=WHITE, highlightbackground=BORDER,
+        toolbar = tk.Frame(self.monitor_page, bg=WHITE, highlightbackground=BORDER,
                            highlightthickness=1)
         toolbar.pack(fill=tk.X, padx=20, pady=(6, 0))
         filter_row = tk.Frame(toolbar, bg=WHITE)
@@ -258,19 +296,8 @@ class MainWindow:
         self.cmb_secondary.current(max(0, min(3, self.sort_secondary)))
         self.cmb_secondary.bind("<<ComboboxSelected>>", lambda e: self._sort_changed())
 
-        # 底部状态栏（先于列表 pack）
-        footer = tk.Frame(self.root, bg=WHITE, height=40,
-                          highlightbackground=BORDER, highlightthickness=1)
-        footer.pack(fill=tk.X, side=tk.BOTTOM)
-        footer.pack_propagate(False)
-        self.lbl_footer = tk.Label(footer, text="监控未启动", bg=WHITE, fg=SECONDARY,
-                                   font=(FONT, 9), anchor="w")
-        self.lbl_footer.pack(side=tk.LEFT, padx=16)
-        tk.Label(footer, text=f"v{APP_VERSION} · 右键托盘可后台运行", bg=WHITE,
-                 fg=HINT, font=(FONT, 8)).pack(side=tk.RIGHT, padx=16)
-
         # 活动列表
-        body = tk.Frame(self.root, bg=BG)
+        body = tk.Frame(self.monitor_page, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=20, pady=(10, 10))
         self.canvas = tk.Canvas(body, bg=BG, highlightthickness=0)
         scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=self.canvas.yview)
@@ -285,6 +312,113 @@ class MainWindow:
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
         self.show_empty("加载中...")
         self._update_filter_buttons()
+        self._build_web_page()
+        self._update_page_tabs()
+
+    # ============================================================ top pages
+    def _update_page_tabs(self):
+        for key, tab in self.page_tabs.items():
+            tab.set_selected(key == self.current_page)
+
+    def _build_web_page(self):
+        card = tk.Frame(self.web_page, bg=WHITE, highlightbackground=BORDER,
+                        highlightthickness=1)
+        card.pack(fill=tk.X, padx=24, pady=24)
+        self.lbl_web_title = tk.Label(card, text="", bg=WHITE, fg=TEXT,
+                                      font=(FONT, 16, "bold"), anchor="w")
+        self.lbl_web_title.pack(fill=tk.X, padx=22, pady=(20, 6))
+        self.lbl_web_desc = tk.Label(card, text="", bg=WHITE, fg=SECONDARY,
+                                     font=(FONT, 10), justify="left", anchor="w",
+                                     wraplength=920)
+        self.lbl_web_desc.pack(fill=tk.X, padx=22)
+        url_box = tk.Frame(card, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+        url_box.pack(fill=tk.X, padx=22, pady=(14, 4))
+        self.lbl_web_url = tk.Label(url_box, text="", bg=BG, fg=PRIMARY,
+                                    font=(FONT, 9), anchor="w")
+        self.lbl_web_url.pack(fill=tk.X, padx=10, pady=8)
+        row = tk.Frame(card, bg=WHITE)
+        row.pack(fill=tk.X, padx=22, pady=(14, 8))
+        self.btn_web_open = RoundedButton(row, "在浏览器打开", self._open_web,
+                                          width=150, height=38, radius=12,
+                                          bg=PRIMARY, fg="#FFFFFF", hover_bg="#1A4FC7",
+                                          parent_bg=WHITE, font=(FONT, 10, "bold"))
+        self.btn_web_open.pack(side=tk.LEFT)
+        RoundedButton(row, "复制链接", self._copy_web_url, width=100, height=38,
+                      radius=12, bg="#EEF1F6", fg=SECONDARY, hover_bg="#E2E7F0",
+                      parent_bg=WHITE, font=(FONT, 10)).pack(side=tk.LEFT, padx=10)
+        self.lbl_web_status = tk.Label(card, text="", bg=WHITE, fg=HINT,
+                                       font=(FONT, 9), justify="left", anchor="w",
+                                       wraplength=920)
+        self.lbl_web_status.pack(fill=tk.X, padx=22, pady=(4, 18))
+        tk.Label(self.web_page,
+                 text="平台页面为完整 Web 应用，使用系统默认浏览器打开可正常登录、查看全部内容、下载附件。\n"
+                      "如果浏览器中未登录，请使用与电脑端相同的账号登录一次；浏览器会保持登录状态。",
+                 bg=BG, fg=HINT, font=(FONT, 9), justify="left", anchor="w").pack(
+            fill=tk.X, padx=26, pady=(0, 10))
+
+    def switch_page(self, key: str):
+        if key not in self.page_tabs or key == self.current_page:
+            return
+        self.current_page = key
+        self._update_page_tabs()
+        if key == "monitor":
+            self.web_page.pack_forget()
+            self.monitor_page.pack(fill=tk.BOTH, expand=True)
+            self.btn_refresh.set_text("刷新")
+            if self.cfg.logged_in and not self.cfg.session_expired and not self.items:
+                self.refresh()
+        else:
+            self.monitor_page.pack_forget()
+            self.web_page.pack(fill=tk.BOTH, expand=True)
+            self._show_web_entry(key)
+            self.btn_refresh.set_text("刷新")
+
+    def _show_web_entry(self, key: str):
+        if key == "achievement":
+            title = "我的成就"
+            url = PLATFORM_ACHIEVEMENT_URL
+            desc = "查看平台“我的成就”页面：素质活动、学分与获奖记录等完整内容。"
+        else:
+            title = "平台首页"
+            url = PLATFORM_HOME_URL
+            desc = "查看东软智慧教育平台首页及该页面下的全部栏目与子页面。"
+        self._web_current_url = url
+        self.lbl_web_title.configure(text=title)
+        self.lbl_web_desc.configure(text=desc)
+        self.lbl_web_url.configure(text=url)
+        self.lbl_web_status.configure(text="平台页面已准备就绪；点击“在浏览器打开”可随时重新打开。", fg=HINT)
+        if key not in self._web_auto_opened:
+            self._web_auto_opened.add(key)
+            self.root.after(150, lambda k=key, u=url:
+                            self._open_web(u) if self.current_page == k else None)
+
+    def _open_web(self, url: str | None = None):
+        target = url or self._web_current_url
+        try:
+            ok = webbrowser.open(target, new=2)
+        except Exception:
+            ok = False
+        if ok:
+            self.lbl_web_status.configure(text=f"已在浏览器打开：{target}", fg=GREEN)
+            self.toast.show("已在浏览器打开平台页面", "info", 2400)
+        else:
+            self.lbl_web_status.configure(text="无法自动打开浏览器，请复制链接后手动打开。", fg=RED)
+            self.toast.show("无法打开浏览器，请复制链接后手动打开", "warning", 3200)
+
+    def _copy_web_url(self):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self._web_current_url)
+            self.lbl_web_status.configure(text="链接已复制到剪贴板", fg=GREEN)
+            self.toast.show("链接已复制", "success", 1800)
+        except Exception:
+            pass
+
+    def on_refresh_clicked(self):
+        if self.current_page != "monitor":
+            self._open_web()
+            return
+        self.refresh()
 
     def _stat_card(self, parent, column: int, title: str, value: str, color: str):
         card = tk.Frame(parent, bg=WHITE, highlightbackground=BORDER, highlightthickness=1)
@@ -371,7 +505,7 @@ class MainWindow:
                 self.btn_account.set_width(80)
             self.btn_account.set_colors(bg="#3B74F0", hover_bg="#5588F5")
         if not self.banner.winfo_ismapped():
-            self.banner.pack(fill=tk.X, padx=20, pady=(10, 0), before=self.stats_frame)
+            self.banner.pack(fill=tk.X, padx=20, pady=(10, 0), before=self.page_host)
         self.banner.lift()
 
     def _apply_auth_ui(self, state: str, notify_change: bool = True):
@@ -514,7 +648,10 @@ class MainWindow:
         try:
             if "正在扫描" in self._monitor_status:
                 self.lbl_monitor_dot.configure(fg=GOLD if self._pulse else "#F7D98A")
-            if not self._refreshing:
+            if self.current_page != "monitor":
+                if not self._refreshing:
+                    self.btn_refresh.set_text("刷新")
+            elif not self._refreshing:
                 can_count = (self._next_scan > 0 and self.cfg.logged_in
                              and not self.cfg.session_expired
                              and bool(self.cfg.get("monitor_enabled", True))
