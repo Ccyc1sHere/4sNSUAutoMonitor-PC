@@ -373,33 +373,23 @@ class MainWindow:
         body = tk.Frame(self.monitor_page, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=20, pady=(10, 10))
         self.canvas = tk.Canvas(body, bg=BG, highlightthickness=0)
-        scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=scroll.set)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._list_scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._on_canvas_yscroll)
+        self._list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.list_frame = tk.Frame(self.canvas, bg=BG)
-        self.list_window = self.canvas.create_window((0, 0), window=self.list_frame,
-                                                     anchor="nw")
-        self.list_frame.bind("<Configure>", self._on_list_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._canvas_items = []
+        self._empty_item = None
+        self._content_height = 0
+        self._bg_canvas_item = None
+        self._bg_photo = None
         self.show_empty("加载中...")
         self._update_filter_buttons()
         self._build_web_page()
         self._update_page_tabs()
 
     # ============================================================ background / animation
-    def _refresh_bg_scope(self):
-        if not self._bg_active:
-            return
-        visible = self._bg_scope_visible()
-        self._apply_bg_transparency(visible)
-        if not visible:
-            self._hide_bg_window()
-        else:
-            self._sync_bg_window()
-            self._schedule_bg_render(60)
-
     def _background_signature(self):
         keys = ("background_image", "background_mode", "background_blur",
                 "background_overlay", "background_scope", "background_color",
@@ -413,8 +403,6 @@ class MainWindow:
         return bool(self.cfg.get("background_image"))
 
     def _bg_scope_visible(self):
-        if self.cfg.get("background_scope", "global") == "monitor" and self.current_page != "monitor":
-            return False
         return True
 
     def _init_background(self):
@@ -422,27 +410,7 @@ class MainWindow:
             self._disable_background()
             return
         self._bg_active = True
-        if self._bg_window is None:
-            win = tk.Toplevel(self.root)
-            win.withdraw()
-            win.overrideredirect(True)
-            try:
-                win.attributes("-topmost", False)
-            except Exception:
-                pass
-            win.configure(bg="#000000")
-            canvas = tk.Canvas(win, highlightthickness=0, bg="#000000")
-            canvas.pack(fill=tk.BOTH, expand=True)
-            canvas.bind("<MouseWheel>", self._on_mousewheel)
-            canvas.bind("<Button-1>", lambda e: self.root.focus_force())
-            self._bg_window = win
-            self._bg_canvas = canvas
-            self.root.bind("<Configure>", self._on_root_configure_bg, add="+")
-            self.root.bind("<Map>", lambda e: self._sync_bg_window(), add="+")
-            self.root.bind("<Unmap>", lambda e: self._hide_bg_window(), add="+")
-            self.root.bind("<Motion>", self._on_root_motion_bg, add="+")
-        self._apply_bg_transparency(True)
-        self._sync_bg_window()
+        self._bg_applied_size = (0, 0)
         self._schedule_bg_render(40)
 
     def _disable_background(self):
@@ -454,82 +422,41 @@ class MainWindow:
             except Exception:
                 pass
             self._bg_job = None
-        if self._bg_window is not None:
-            try:
-                self._bg_window.destroy()
-            except Exception:
-                pass
-        self._bg_window = None
-        self._bg_canvas = None
-        self._bg_item = None
+        try:
+            self.canvas.delete("bg")
+        except Exception:
+            pass
+        self._bg_canvas_item = None
         self._bg_photo = None
-        self._apply_bg_transparency(False)
+        self._bg_applied_size = (0, 0)
         try:
-            self.root.configure(bg=BG)
-        except Exception:
-            pass
-
-    def _apply_bg_transparency(self, enabled: bool):
-        key = self._bg_key if enabled else BG
-        try:
-            self.root.configure(bg=key)
-        except Exception:
-            pass
-        for name in ("page_host", "monitor_page", "stats_frame", "web_page", "canvas", "list_frame"):
-            w = getattr(self, name, None)
-            if w is not None:
-                try:
-                    w.configure(bg=key)
-                except Exception:
-                    pass
-        if hasattr(self, "canvas"):
-            try:
-                self.canvas.master.configure(bg=key)
-            except Exception:
-                pass
-        try:
-            self.root.attributes("-transparentcolor", self._bg_key if enabled else "")
+            self.canvas.configure(bg=BG)
         except Exception:
             pass
 
     def _hide_bg_window(self):
-        if self._bg_window is not None:
-            try:
-                self._bg_window.withdraw()
-            except Exception:
-                pass
+        return
+
+    def _refresh_bg_scope(self):
+        if self._bg_active:
+            self._schedule_bg_render(60)
 
     def _sync_bg_window(self):
-        if not self._bg_active or self._bg_window is None:
+        if not self._bg_active or not hasattr(self, "canvas"):
             return
         try:
-            if (self.root.state() in ("withdrawn", "iconic")
-                    or not self.root.winfo_viewable()):
-                self._bg_window.withdraw()
-                return
-            if not self._bg_scope_visible():
-                self._apply_bg_transparency(False)
-                self._bg_window.withdraw()
-                return
-            w = max(1, self.root.winfo_width())
-            h = max(1, self.root.winfo_height())
-            x = self.root.winfo_rootx()
-            y = self.root.winfo_rooty()
-            self._bg_window.deiconify()
-            self._bg_window.geometry(f"{w}x{h}+{x}+{y}")
-            self._bg_window.lower(self.root)
-            if (w, h) != self._bg_applied_size:
+            size = (max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height()))
+            if size != self._bg_applied_size:
                 self._schedule_bg_render(140)
         except Exception:
             pass
 
     def _on_root_configure_bg(self, event):
-        if event.widget is not self.root:
-            return
-        self._sync_bg_window()
+        return
 
     def _on_root_motion_bg(self, event):
-        if not self._bg_active or self.cfg.get("background_mode") != "parallax":
+        if (not self._bg_active or self.cfg.get("background_mode") != "parallax"
+                or self.current_page != "monitor"):
             return
         try:
             w = max(1, self.root.winfo_width())
@@ -561,13 +488,14 @@ class MainWindow:
 
     def _start_bg_render(self):
         self._bg_job = None
-        if not self._bg_active or self._bg_window is None:
+        if not self._bg_active or not hasattr(self, "canvas"):
             return
         try:
-            if self.root.state() in ("withdrawn", "iconic"):
+            w = max(2, self.canvas.winfo_width())
+            h = max(2, self.canvas.winfo_height())
+            if w < 50 or h < 50:
+                self._bg_job = self.root.after(150, self._start_bg_render)
                 return
-            w = max(2, self.root.winfo_width())
-            h = max(2, self.root.winfo_height())
         except Exception:
             return
         self._bg_seq += 1
@@ -605,15 +533,27 @@ class MainWindow:
         threading.Thread(target=work, daemon=True, name="BgRender").start()
 
     def _bg_render_done(self, seq, img, size):
-        if seq != self._bg_seq or not self._bg_active or self._bg_canvas is None:
+        if seq != self._bg_seq or not self._bg_active or not hasattr(self, "canvas"):
             return
         try:
             from PIL import ImageTk
             photo = ImageTk.PhotoImage(img)
             self._bg_photo = photo
-            self._bg_canvas.delete("all")
-            self._bg_item = self._bg_canvas.create_image(0, 0, anchor="nw", image=photo)
+            try:
+                self.canvas.delete("bg")
+            except Exception:
+                pass
+            self._bg_canvas_item = self.canvas.create_image(
+                0, self.canvas.canvasy(0), anchor="nw", image=photo, tags=("bg",))
+            try:
+                self.canvas.tag_lower(self._bg_canvas_item)
+            except Exception:
+                pass
             self._bg_applied_size = size
+            try:
+                self.canvas.configure(bg=BG)
+            except Exception:
+                pass
         except Exception as exc:
             log.warning("背景显示失败：%s", exc)
 
@@ -627,9 +567,6 @@ class MainWindow:
             pass
         self._disable_background()
 
-    def _page_bg_color(self):
-        return self._bg_key if (self._bg_active and self._bg_scope_visible()) else BG
-
     def _cancel_page_animation(self):
         if self._page_anim_job:
             try:
@@ -637,10 +574,13 @@ class MainWindow:
             except Exception:
                 pass
             self._page_anim_job = None
-        try:
-            self.root.attributes("-alpha", 1.0)
-        except Exception:
-            pass
+        veil = getattr(self, "_anim_veil", None)
+        if veil is not None:
+            try:
+                veil.destroy()
+            except Exception:
+                pass
+            self._anim_veil = None
         if self._anim_page is not None:
             page = self._anim_page
             self._anim_page = None
@@ -655,6 +595,7 @@ class MainWindow:
                 pass
 
     def _animate_page_in(self, page):
+        """页面切换动画：全程不透明，不使用窗口透明度，避免透出桌面。"""
         anim = anim_config()
         if not anim.get("enabled", True):
             return
@@ -663,35 +604,51 @@ class MainWindow:
             return
         dur = max(60, int(anim.get("duration", 180)))
         do_slide = typ in ("slide", "both")
-        do_fade = typ in ("fade", "both")
-        if do_fade:
+        do_veil = typ in ("fade", "both")
+        self._anim_veil = None
+        if do_veil:
             try:
-                self.root.attributes("-alpha", 0.72)
+                veil = tk.Frame(self.page_host, bg=BG)
+                veil.place(x=0, y=0, relwidth=1, relheight=1)
+                veil.lift()
+                self._anim_veil = veil
             except Exception:
-                pass
-        if not do_slide:
-            steps = max(4, dur // 16)
+                veil = None
+                self._anim_veil = None
+            steps_v = max(5, dur // 16)
 
-            def step(i=1):
+            def step_veil(i=1):
                 self._page_anim_job = None
                 try:
-                    self.root.attributes("-alpha", 0.72 + 0.28 * (i / steps))
+                    if veil is None or not veil.winfo_exists():
+                        return
+                    t = i / steps_v
+                    ease = 1 - (1 - t) ** 3
+                    # 不透明遮罩从下往上收起，露出页面，过程中不会露出桌面
+                    veil.place_configure(y=int(-self.page_host.winfo_height() * ease))
                 except Exception:
                     pass
-                if i < steps:
-                    self._page_anim_job = self.root.after(max(8, dur // steps), lambda: step(i + 1))
+                if i < steps_v:
+                    self._page_anim_job = self.root.after(max(8, dur // steps_v), lambda: step_veil(i + 1))
                 else:
                     try:
-                        self.root.attributes("-alpha", 1.0)
+                        if veil is not None:
+                            veil.destroy()
                     except Exception:
                         pass
-            step(1)
+                    self._anim_veil = None
+                    if page is getattr(self, "monitor_page", None):
+                        self.root.after_idle(self._reset_scroll_top)
+            step_veil(1)
+        if not do_slide:
             return
         offset0 = max(8, min(26, dur // 8))
         self._anim_page = page
         try:
             page.pack_forget()
             page.place(x=0, y=offset0, relwidth=1, relheight=1)
+            if do_veil and self._anim_veil is not None:
+                self._anim_veil.lift()
         except Exception:
             self._anim_page = None
             return
@@ -703,8 +660,6 @@ class MainWindow:
                 t = i / steps
                 ease = 1 - (1 - t) ** 3
                 page.place_configure(y=int(offset0 * (1 - ease)))
-                if do_fade:
-                    self.root.attributes("-alpha", 0.72 + 0.28 * ease)
             except Exception:
                 pass
             if i < steps:
@@ -713,8 +668,6 @@ class MainWindow:
                 try:
                     page.place_forget()
                     page.pack(fill=tk.BOTH, expand=True)
-                    if do_fade:
-                        self.root.attributes("-alpha", 1.0)
                 except Exception:
                     pass
                 self._anim_page = None
@@ -743,6 +696,11 @@ class MainWindow:
         self._bg_canvas = None
         self._bg_photo = None
         self._bg_item = None
+        self._bg_canvas_item = None
+        self._canvas_items = []
+        self._canvas_windows = []
+        self._empty_item = None
+        self._content_height = 0
         try:
             self.root.attributes("-transparentcolor", "")
             self.root.attributes("-alpha", 1.0)
@@ -1150,14 +1108,23 @@ class MainWindow:
         val.pack(side=tk.LEFT)
         return val, dot
 
+    def _on_canvas_yscroll(self, first, last):
+        try:
+            self._list_scroll.set(first, last)
+            if self._bg_canvas_item is not None:
+                self.canvas.coords(self._bg_canvas_item, 0, self.canvas.canvasy(0))
+        except Exception:
+            pass
+
     def _sync_list_scrollregion(self):
         try:
             self.canvas.update_idletasks()
             cw = max(1, self.canvas.winfo_width())
             ch = max(1, self.canvas.winfo_height())
-            bbox = self.canvas.bbox("all")
-            content_h = bbox[3] if bbox else 0
+            content_h = getattr(self, "_content_height", 0) or 0
             self.canvas.configure(scrollregion=(0, 0, cw, max(content_h, ch)))
+            if self._bg_canvas_item is not None:
+                self.canvas.coords(self._bg_canvas_item, 0, self.canvas.canvasy(0))
         except Exception:
             pass
 
@@ -1169,19 +1136,28 @@ class MainWindow:
         except Exception:
             pass
 
-    def _on_list_configure(self, _event):
-        self._sync_list_scrollregion()
-
     def _on_canvas_configure(self, event):
-        self.canvas.itemconfigure(self.list_window, width=event.width)
+        width = max(240, event.width - 36)
+        for item in list(getattr(self, "_canvas_items", [])):
+            try:
+                self.canvas.itemconfigure(item, width=width)
+            except Exception:
+                pass
+        if getattr(self, "_empty_item", None) is not None:
+            try:
+                self.canvas.coords(self._empty_item, event.width // 2,
+                                   max(90, event.height // 2 - 40))
+            except Exception:
+                pass
         self._sync_list_scrollregion()
         try:
-            bbox = self.canvas.bbox("all")
-            content_h = bbox[3] if bbox else 0
-            if content_h <= event.height:
+            if (self._content_height or 0) <= event.height:
                 self.canvas.yview_moveto(0.0)
         except Exception:
             pass
+        self.root.after_idle(self._reflow_card_heights)
+        if self._bg_active:
+            self._schedule_bg_render(140)
 
     def _on_mousewheel(self, event):
         try:
@@ -1553,18 +1529,51 @@ class MainWindow:
         self.lbl_stat_email.configure(text=self._email_status)
         self.lbl_header_sub.configure(text=f"电脑端 · {self._monitor_status}")
 
-    def show_empty(self, text: str):
-        if not hasattr(self, "list_frame"):
-            return
-        bg = self._page_bg_color()
-        for w in self.list_frame.winfo_children():
-            w.destroy()
+    def _show_empty_on_canvas(self, text: str):
+        try:
+            self.canvas.delete("content")
+        except Exception:
+            pass
+        self._canvas_items = []
+        self._canvas_windows = []
+        self._empty_item = None
         self.cards.clear()
-        holder = tk.Frame(self.list_frame, bg=bg)
-        holder.pack(fill=tk.X, pady=64)
-        tk.Label(holder, text="—", bg=bg, fg=HINT, font=(FONT, 30)).pack()
-        tk.Label(holder, text=text, bg=bg, fg=HINT, font=(FONT, 11)).pack(pady=(4, 0))
+        cw = max(1, self.canvas.winfo_width())
+        ch = max(1, self.canvas.winfo_height())
+        holder = tk.Frame(self.canvas, bg=BG)
+        tk.Label(holder, text="—", bg=BG, fg="#C9D3E6", font=(FONT, 30)).pack()
+        tk.Label(holder, text=text, bg=BG, fg=HINT, font=(FONT, 11)).pack(pady=(4, 0))
+        try:
+            item = self.canvas.create_window(cw // 2, max(90, ch // 2 - 40), window=holder,
+                                             anchor="center", tags=("content",))
+            self._empty_item = item
+        except Exception:
+            pass
+        self._content_height = ch
         self._reset_scroll_top()
+
+    def show_empty(self, text: str):
+        if not hasattr(self, "canvas"):
+            return
+        self._show_empty_on_canvas(text)
+
+    def _reflow_card_heights(self):
+        try:
+            cw = max(240, self.canvas.winfo_width() - 36)
+            y = 4
+            for item, card in list(getattr(self, "_canvas_windows", [])):
+                try:
+                    self.canvas.itemconfigure(item, width=cw)
+                    card.update_idletasks()
+                    h = max(1, card.winfo_reqheight())
+                    self.canvas.coords(item, 18, y)
+                    y += h + 10
+                except Exception:
+                    pass
+            self._content_height = y + 6
+            self._sync_list_scrollregion()
+        except Exception:
+            pass
 
     def set_filter(self, name: str):
         self.current_filter = name
@@ -1632,7 +1641,7 @@ class MainWindow:
         return (0, 0)
 
     def render(self, force=False):
-        if not hasattr(self, "list_frame"):
+        if not hasattr(self, "canvas"):
             return
         visible = self._filtered()
         self.visible = visible
@@ -1645,25 +1654,38 @@ class MainWindow:
             return
         self._last_render_key = key
         self.lbl_count.configure(text=f"共 {len(visible)} 条")
-        for w in self.list_frame.winfo_children():
-            w.destroy()
+        try:
+            self.canvas.delete("content")
+        except Exception:
+            pass
+        self._canvas_items = []
+        self._canvas_windows = []
+        self._empty_item = None
         self.cards.clear()
         if not visible:
-            bg = self._page_bg_color()
-            holder = tk.Frame(self.list_frame, bg=bg)
-            holder.pack(fill=tk.X, pady=60)
-            tk.Label(holder, text="暂无符合条件的活动", bg=bg, fg=HINT,
-                     font=(FONT, 11)).pack(pady=(4, 0))
-            self._reset_scroll_top()
+            self._show_empty_on_canvas("暂无符合条件的活动")
             return
+        cw = max(300, self.canvas.winfo_width() - 36)
+        y = 4
         for item in visible:
-            self._make_card(item)
+            try:
+                y = self._make_card(item, y, cw) + 10
+            except Exception:
+                log.exception("创建活动卡片失败")
+                y += 110
+        self._content_height = y + 6
         self._reset_scroll_top()
 
-    def _make_card(self, item: dict):
-        card = tk.Frame(self.list_frame, bg=WHITE, highlightbackground=BORDER,
+    def _make_card(self, item: dict, y: int = 4, width: int = 900) -> int:
+        card = tk.Frame(self.canvas, bg=WHITE, highlightbackground=BORDER,
                         highlightthickness=1)
-        card.pack(fill=tk.X, pady=(0, 10))
+        try:
+            win_item = self.canvas.create_window(18, y, window=card, anchor="nw",
+                                                 width=width, tags=("content",))
+            self._canvas_items.append(win_item)
+            self._canvas_windows.append((win_item, card))
+        except Exception:
+            log.exception("创建卡片窗口失败")
         status = str(item.get("status", ""))
         color = STATUS_COLORS.get(status, HINT)
         accent = tk.Frame(card, bg=color, width=4)
@@ -1675,7 +1697,7 @@ class MainWindow:
         head.pack(fill=tk.X)
         name = tk.Label(head, text=item.get("name", ""), bg=WHITE, fg=TEXT,
                         font=(FONT, 11, "bold"), anchor="w", justify="left",
-                        wraplength=700)
+                        wraplength=max(260, width - 220))
         name.pack(side=tk.LEFT, fill=tk.X, expand=True)
         badge = tk.Label(head, text=item.get("status_text", ""),
                          bg=STATUS_BG.get(status, "#F2F3F5"), fg=color,
@@ -1741,6 +1763,11 @@ class MainWindow:
         for widget in bg_widgets:
             widget.bind("<Enter>", on_enter, add="+")
             widget.bind("<Leave>", on_leave, add="+")
+        try:
+            card.update_idletasks()
+            return y + max(1, card.winfo_reqheight())
+        except Exception:
+            return y + 110
 
     @staticmethod
     def _fill_card_labels(item: dict, card: dict):
