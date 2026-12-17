@@ -4,6 +4,20 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Optional
 
+from themes import palette
+
+_ANIM = {"enabled": True, "type": "slide", "duration": 180}
+
+
+def set_animation_config(enabled: bool = True, anim_type: str = "slide", duration: int = 180):
+    _ANIM["enabled"] = bool(enabled)
+    _ANIM["type"] = anim_type or "slide"
+    _ANIM["duration"] = max(40, min(1200, int(duration)))
+
+
+def anim_config() -> dict:
+    return _ANIM
+
 FONT = "Microsoft YaHei UI"
 
 
@@ -37,15 +51,20 @@ class RoundedButton(tk.Canvas):
 
     def __init__(self, parent, text: str, command: Optional[Callable] = None,
                  width: int = 96, height: int = 34, radius: int = 10,
-                 bg: str = "#245FE6", fg: str = "#FFFFFF",
+                 bg: str = "", fg: str = "",
                  hover_bg: Optional[str] = None, active_bg: Optional[str] = None,
-                 disabled_bg: str = "#C9D3E6", parent_bg: Optional[str] = None,
+                 disabled_bg: str = "", parent_bg: Optional[str] = None,
                  font=(FONT, 10, "bold"), border: str = "", padx: int = 10,
                  outline: str = ""):
+        pal = palette()
+        bg = bg or pal["primary"]
+        fg = fg or pal["header_fg"]
+        hover_bg = hover_bg or mix_color(bg, pal["card"], 0.20)
+        disabled_bg = disabled_bg or pal["border"]
         try:
             pbg = parent_bg or parent.cget("bg")
         except Exception:
-            pbg = "#F5F7FA"
+            pbg = pal["bg"]
         super().__init__(parent, width=width, height=height, bg=pbg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self._text = text
@@ -55,7 +74,7 @@ class RoundedButton(tk.Canvas):
         self._radius = radius
         self._bg = bg
         self._fg = fg
-        self._hover_bg = hover_bg or mix_color(bg, "#FFFFFF", 0.18)
+        self._hover_bg = hover_bg
         self._active_bg = active_bg or mix_color(bg, "#000000", 0.12)
         self._disabled_bg = disabled_bg
         self._font = font
@@ -117,6 +136,9 @@ class RoundedButton(tk.Canvas):
         if start == target:
             self._paint(target)
             return
+        if not _ANIM["enabled"] or steps <= 1:
+            self._paint(target)
+            return
 
         def step(i=1):
             self._anim_job = None
@@ -128,7 +150,8 @@ class RoundedButton(tk.Canvas):
             color = mix_color(start, target, i / steps)
             self._paint(color)
             if i < steps:
-                self._anim_job = self.after(14, lambda: step(i + 1))
+                delay = 14 if steps > 3 else 12
+            self._anim_job = self.after(delay, lambda: step(i + 1))
         step(1)
 
     def _paint(self, color: str):
@@ -152,7 +175,7 @@ class RoundedButton(tk.Canvas):
                    hover_bg: Optional[str] = None):
         if bg:
             self._bg = bg
-            self._hover_bg = hover_bg or mix_color(bg, "#FFFFFF", 0.18)
+            self._hover_bg = hover_bg or mix_color(bg, palette()["card"], 0.20)
             self._active_bg = mix_color(bg, "#000000", 0.12)
             if self._enabled:
                 self._paint(bg)
@@ -182,8 +205,10 @@ class RoundedButton(tk.Canvas):
 class PillTab(tk.Canvas):
     """筛选标签，选中时带圆角高亮，带颜色过渡。"""
 
-    def __init__(self, parent, text: str, command: Callable, parent_bg: str = "#FFFFFF",
+    def __init__(self, parent, text: str, command: Callable, parent_bg: str = "",
                  width: int = 74, height: int = 32, radius: int = 16):
+        pal = palette()
+        parent_bg = parent_bg or pal["card"]
         super().__init__(parent, width=width, height=height, bg=parent_bg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self._text = text
@@ -198,7 +223,7 @@ class PillTab(tk.Canvas):
                                           smooth=True, splinesteps=24, fill=parent_bg,
                                           outline=parent_bg)
         self._label = self.create_text(width / 2, height / 2 + 1, text=text,
-                                       fill="#666666", font=(FONT, 9), anchor="center")
+                                       fill=pal["secondary"], font=(FONT, 9), anchor="center")
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<ButtonRelease-1>", lambda _e: self._command(self._text))
@@ -216,14 +241,15 @@ class PillTab(tk.Canvas):
         self._refresh()
 
     def _refresh(self):
+        pal = palette()
         if self._selected:
-            target_bg, target_fg = "#245FE6", "#FFFFFF"
+            target_bg, target_fg = pal["primary"], pal["header_fg"]
             font = (FONT, 9, "bold")
         elif self._hover:
-            target_bg, target_fg = "#EEF4FF", "#245FE6"
+            target_bg, target_fg = pal["primary_soft"], pal["primary"]
             font = (FONT, 9)
         else:
-            target_bg, target_fg = "#FFFFFF", "#666666"
+            target_bg, target_fg = pal["card"], pal["secondary"]
             font = (FONT, 9)
         if self._anim_job:
             try:
@@ -231,6 +257,11 @@ class PillTab(tk.Canvas):
             except Exception:
                 pass
         start = self._current
+        if not _ANIM["enabled"]:
+            self._current = target_bg
+            self.itemconfigure(self._shape, fill=target_bg, outline=target_bg)
+            self.itemconfigure(self._label, fill=target_fg, font=font)
+            return
 
         def step(i=1, steps=5):
             self._anim_job = None
@@ -254,13 +285,14 @@ class ToastBanner:
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.frame = tk.Frame(root, bg="#245FE6", highlightthickness=0)
+        pal = palette()
+        self.frame = tk.Frame(root, bg=pal["primary"], highlightthickness=0)
         self.dot = tk.Frame(self.frame, bg="#FFFFFF", width=8, height=8)
         self.dot.pack(side=tk.LEFT, padx=(16, 10), pady=14)
-        self.label = tk.Label(self.frame, text="", bg="#245FE6", fg="#FFFFFF",
+        self.label = tk.Label(self.frame, text="", bg=pal["primary"], fg="#FFFFFF",
                               font=(FONT, 10), anchor="w", justify="left")
         self.label.pack(side=tk.LEFT, padx=(0, 14), pady=10)
-        self.close = tk.Label(self.frame, text="×", bg="#245FE6", fg="#DCE6FF",
+        self.close = tk.Label(self.frame, text="×", bg=pal["primary"], fg="#DCE6FF",
                               font=(FONT, 13), cursor="hand2", padx=8)
         self.close.pack(side=tk.RIGHT)
         self.close.bind("<Button-1>", lambda _e: self.hide())
@@ -276,8 +308,9 @@ class ToastBanner:
             return 680
 
     def show(self, text: str, kind: str = "info", duration: int = 3600):
-        colors = {"info": "#245FE6", "success": "#16A085", "warning": "#D68910",
-                  "error": "#E74C3C"}
+        pal = palette()
+        colors = {"info": pal["primary"], "success": pal["green"],
+                  "warning": pal["gold"], "error": pal["red"]}
         bg = colors.get(kind, colors["info"])
         for widget in (self.frame, self.label, self.dot, self.close):
             widget.configure(bg=bg)
@@ -296,7 +329,10 @@ class ToastBanner:
             self._slide_to(target)
         except Exception:
             pass
-        self._job = self.root.after(duration, self.hide)
+        if not _ANIM["enabled"]:
+            self._job = self.root.after(max(800, duration // 2), self.hide)
+        else:
+            self._job = self.root.after(duration, self.hide)
 
     def _slide_to(self, target_y: int, steps: int = 8):
         start = self._y
@@ -340,6 +376,10 @@ class ToastBanner:
 
 def fade_in(window, duration_ms: int = 180):
     """窗口淡入动画（失败时忽略）。"""
+    if not _ANIM["enabled"]:
+        return
+    if duration_ms <= 0:
+        return
     try:
         window.attributes("-alpha", 0.0)
     except Exception:
@@ -357,3 +397,69 @@ def fade_in(window, duration_ms: int = 180):
         except Exception:
             pass
     window.after(10, step)
+
+
+class ToggleSwitch(tk.Canvas):
+    """现代开关，替代原生 Checkbutton。"""
+
+    def __init__(self, parent, variable: tk.BooleanVar, command=None,
+                 parent_bg: str = "", width: int = 44, height: int = 24):
+        pal = palette()
+        parent_bg = parent_bg or pal["card"]
+        super().__init__(parent, width=width, height=height, bg=parent_bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.variable = variable
+        self.command = command
+        self._sw_w = width
+        self._sw_h = height
+        self._pos = 1.0 if variable.get() else 0.0
+        self.bind("<ButtonRelease-1>", self._toggle)
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        pal = palette()
+        w, h = self._sw_w, self._sw_h
+        col = mix_color(pal["border"], pal["primary"], self._pos)
+        r = h / 2.0
+        self.create_polygon(round_rect_points(1, 1, w - 1, h - 1, r),
+                            smooth=True, splinesteps=20, fill=col, outline=col)
+        knob_r = h / 2.0 - 3.0
+        x0 = 3.0 + self._pos * (w - h)
+        cy = h / 2.0
+        self.create_oval(x0, cy - knob_r, x0 + 2 * knob_r, cy + knob_r,
+                         fill="#FFFFFF", outline="#FFFFFF")
+
+    def _toggle(self, _e=None):
+        self.variable.set(not self.variable.get())
+        self._animate()
+        if self.command:
+            try:
+                self.command()
+            except Exception:
+                pass
+
+    def _animate(self):
+        target = 1.0 if self.variable.get() else 0.0
+        if not _ANIM["enabled"]:
+            self._pos = target
+            self._draw()
+            return
+        start = self._pos
+        steps = 6
+
+        def step(i=1):
+            try:
+                if not self.winfo_exists():
+                    return
+            except Exception:
+                return
+            self._pos = start + (target - start) * (i / steps)
+            self._draw()
+            if i < steps:
+                self.after(12, lambda: step(i + 1))
+        step(1)
+
+    def refresh(self):
+        self._pos = 1.0 if self.variable.get() else 0.0
+        self._draw()

@@ -10,6 +10,8 @@ import PIL.ImageTk
 import cryptography
 from cryptography.hazmat.primitives.ciphers import Cipher
 import tkinter
+import tkinter.colorchooser
+import tkinter.filedialog
 import tkinter.messagebox
 import tkinter.ttk
 import pystray

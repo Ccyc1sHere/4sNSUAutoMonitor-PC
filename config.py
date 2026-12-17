@@ -117,6 +117,20 @@ DEFAULT_CONFIG = {
     "email_to": "227677545@qq.com",
     "start_with_windows": False,
     "minimize_to_tray": True,
+    "theme": "classic",
+    "anim_enabled": True,
+    "anim_type": "slide",
+    "anim_duration": 180,
+    "background_mode": "cover",
+    "background_image": "",
+    "background_blur": 0,
+    "background_overlay": 35,
+    "background_scope": "main",
+    "background_color": "#F5F7FA",
+    "background_gradient_start": "#245FE6",
+    "background_gradient_end": "#7B61FF",
+    "background_tone": 0.0,
+    "background_auto_text": False,
 }
 
 DEFAULT_SESSION = {
