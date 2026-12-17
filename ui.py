@@ -193,6 +193,8 @@ class MainWindow:
         self._bg_job = None
         self._bg_seq = 0
         self._bg_parallax_job = None
+        self._bg_sync_job = None
+        self._bg_scope_applied = None
         self._bg_last_offset = (0.5, 0.5)
         self._bg_sig = self._background_signature()
         self._page_anim_job = None
@@ -227,6 +229,7 @@ class MainWindow:
         except Exception:
             pass
         self.root.bind("<FocusIn>", lambda _e: self.watcher.wake(), add="+")
+        self.root.bind("<Configure>", self._on_root_configure_bg, add="+")
 
         # 顶栏
         header = tk.Frame(self.root, bg=PRIMARY, height=76)
@@ -403,6 +406,8 @@ class MainWindow:
         return bool(self.cfg.get("background_image"))
 
     def _bg_scope_visible(self):
+        if self.cfg.get("background_scope", "global") == "monitor" and self.current_page != "monitor":
+            return False
         return True
 
     def _init_background(self):
@@ -411,7 +416,33 @@ class MainWindow:
             return
         self._bg_active = True
         self._bg_applied_size = (0, 0)
-        self._schedule_bg_render(40)
+        self._bg_scope_applied = None
+        self._apply_bg_transparency(True)
+        self.root.after(60, self._ensure_bg_window)
+        self.root.after(180, self._sync_bg_window)
+        self._bg_sync_tick()
+
+    def _ensure_bg_window(self):
+        if not self._bg_active:
+            return
+        if self._bg_window is None:
+            try:
+                win = tk.Toplevel(self.root)
+                win.withdraw()
+                win.overrideredirect(True)
+                win.configure(bg="#000000")
+                canvas = tk.Canvas(win, highlightthickness=0, bg="#000000")
+                canvas.pack(fill=tk.BOTH, expand=True)
+                canvas.bind("<MouseWheel>", self._on_mousewheel)
+                canvas.bind("<Motion>", self._on_root_motion_bg)
+                canvas.bind("<Button-1>", lambda e: self.root.focus_force())
+                self._bg_window = win
+                self._bg_canvas = canvas
+            except Exception:
+                self._bg_window = None
+                self._bg_canvas = None
+                return
+        self._sync_bg_window()
 
     def _disable_background(self):
         self._bg_active = False
@@ -422,37 +453,119 @@ class MainWindow:
             except Exception:
                 pass
             self._bg_job = None
-        try:
-            self.canvas.delete("bg")
-        except Exception:
-            pass
+        if self._bg_sync_job:
+            try:
+                self.root.after_cancel(self._bg_sync_job)
+            except Exception:
+                pass
+            self._bg_sync_job = None
+        if self._bg_window is not None:
+            try:
+                self._bg_window.destroy()
+            except Exception:
+                pass
+        self._bg_window = None
+        self._bg_canvas = None
         self._bg_canvas_item = None
         self._bg_photo = None
         self._bg_applied_size = (0, 0)
+        self._apply_bg_transparency(False)
+
+    def _apply_bg_transparency(self, enabled: bool):
+        key = self._bg_key if enabled else BG
         try:
-            self.canvas.configure(bg=BG)
+            self.root.configure(bg=key)
         except Exception:
             pass
+        for name in ("page_host", "monitor_page", "stats_frame", "web_page", "canvas"):
+            w = getattr(self, name, None)
+            if w is not None:
+                try:
+                    w.configure(bg=key)
+                except Exception:
+                    pass
+        if hasattr(self, "canvas"):
+            try:
+                self.canvas.master.configure(bg=key)
+            except Exception:
+                pass
+        try:
+            self.root.attributes("-transparentcolor", self._bg_key if enabled else "")
+        except Exception:
+            pass
+        self._bg_scope_applied = enabled
 
     def _hide_bg_window(self):
-        return
+        if self._bg_window is not None:
+            try:
+                self._bg_window.withdraw()
+            except Exception:
+                pass
 
     def _refresh_bg_scope(self):
-        if self._bg_active:
+        if not self._bg_active:
+            return
+        visible = self._bg_scope_visible()
+        want = bool(visible)
+        if self._bg_scope_applied != want:
+            self._apply_bg_transparency(want)
+        if not want:
+            self._hide_bg_window()
+        else:
+            self.root.after(20, self._sync_bg_window)
             self._schedule_bg_render(60)
 
+    def _bg_root_geometry(self):
+        return (self.root.winfo_rootx(), self.root.winfo_rooty(),
+                max(1, self.root.winfo_width()), max(1, self.root.winfo_height()))
+
     def _sync_bg_window(self):
-        if not self._bg_active or not hasattr(self, "canvas"):
+        if not self._bg_active:
             return
         try:
-            size = (max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height()))
-            if size != self._bg_applied_size:
+            visible = (self.root.state() not in ("withdrawn", "iconic")
+                       and bool(self.root.winfo_viewable()) and self._bg_scope_visible())
+            if not visible:
+                if self._bg_scope_applied and not self._bg_scope_visible():
+                    self._apply_bg_transparency(False)
+                self._hide_bg_window()
+                return
+            if self._bg_window is None:
+                return
+            if self._bg_scope_applied is not True:
+                self._apply_bg_transparency(True)
+            x, y, w, h = self._bg_root_geometry()
+            was_hidden = self._bg_window.state() == "withdrawn"
+            if was_hidden:
+                self._bg_window.deiconify()
+            geo = f"{w}x{h}+{x}+{y}"
+            self._bg_window.geometry(geo)
+            if was_hidden:
+                # overrideredirect 窗口 deiconify 后立即设置的位置可能被忽略，补一次
+                self.root.after(20, lambda g=geo: self._bg_window is not None and self._bg_window.geometry(g))
+            self._bg_window.lower(self.root)
+            if (w, h) != self._bg_applied_size:
                 self._schedule_bg_render(140)
         except Exception:
             pass
 
-    def _on_root_configure_bg(self, event):
-        return
+    def _bg_sync_tick(self):
+        self._bg_sync_job = None
+        if not self._bg_active:
+            return
+        try:
+            self._sync_bg_window()
+            self._bg_sync_job = self.root.after(280, self._bg_sync_tick)
+        except Exception:
+            pass
+
+    def _on_root_configure_bg(self, event=None):
+        if not self._bg_active:
+            return
+        try:
+            self.root.after(10, self._sync_bg_window)
+        except Exception:
+            pass
 
     def _on_root_motion_bg(self, event):
         if (not self._bg_active or self.cfg.get("background_mode") != "parallax"
@@ -488,11 +601,13 @@ class MainWindow:
 
     def _start_bg_render(self):
         self._bg_job = None
-        if not self._bg_active or not hasattr(self, "canvas"):
+        if not self._bg_active or self._bg_window is None:
             return
         try:
-            w = max(2, self.canvas.winfo_width())
-            h = max(2, self.canvas.winfo_height())
+            if self.root.state() in ("withdrawn", "iconic") or not self.root.winfo_viewable():
+                return
+            w = max(2, self.root.winfo_width())
+            h = max(2, self.root.winfo_height())
             if w < 50 or h < 50:
                 self._bg_job = self.root.after(150, self._start_bg_render)
                 return
@@ -533,27 +648,16 @@ class MainWindow:
         threading.Thread(target=work, daemon=True, name="BgRender").start()
 
     def _bg_render_done(self, seq, img, size):
-        if seq != self._bg_seq or not self._bg_active or not hasattr(self, "canvas"):
+        if seq != self._bg_seq or not self._bg_active or self._bg_canvas is None:
             return
         try:
             from PIL import ImageTk
             photo = ImageTk.PhotoImage(img)
             self._bg_photo = photo
-            try:
-                self.canvas.delete("bg")
-            except Exception:
-                pass
-            self._bg_canvas_item = self.canvas.create_image(
-                0, self.canvas.canvasy(0), anchor="nw", image=photo, tags=("bg",))
-            try:
-                self.canvas.tag_lower(self._bg_canvas_item)
-            except Exception:
-                pass
+            canvas = self._bg_canvas
+            canvas.delete("all")
+            self._bg_canvas_item = canvas.create_image(0, 0, anchor="nw", image=photo)
             self._bg_applied_size = size
-            try:
-                self.canvas.configure(bg=BG)
-            except Exception:
-                pass
         except Exception as exc:
             log.warning("背景显示失败：%s", exc)
 
@@ -566,6 +670,9 @@ class MainWindow:
         except Exception:
             pass
         self._disable_background()
+
+    def _page_bg_color(self):
+        return self._bg_key if (self._bg_active and self._bg_scope_applied) else BG
 
     def _cancel_page_animation(self):
         if self._page_anim_job:
@@ -687,6 +794,19 @@ class MainWindow:
             except Exception:
                 pass
             self._bg_job = None
+        if self._bg_sync_job:
+            try:
+                self.root.after_cancel(self._bg_sync_job)
+            except Exception:
+                pass
+            self._bg_sync_job = None
+        if self._bg_parallax_job:
+            try:
+                self.root.after_cancel(self._bg_parallax_job)
+            except Exception:
+                pass
+            self._bg_parallax_job = None
+        self._bg_scope_applied = None
         if self._bg_window is not None:
             try:
                 self._bg_window.destroy()
@@ -1540,9 +1660,10 @@ class MainWindow:
         self.cards.clear()
         cw = max(1, self.canvas.winfo_width())
         ch = max(1, self.canvas.winfo_height())
-        holder = tk.Frame(self.canvas, bg=BG)
-        tk.Label(holder, text="—", bg=BG, fg="#C9D3E6", font=(FONT, 30)).pack()
-        tk.Label(holder, text=text, bg=BG, fg=HINT, font=(FONT, 11)).pack(pady=(4, 0))
+        pbg = self._page_bg_color()
+        holder = tk.Frame(self.canvas, bg=pbg)
+        tk.Label(holder, text="—", bg=pbg, fg="#C9D3E6", font=(FONT, 30)).pack()
+        tk.Label(holder, text=text, bg=pbg, fg=HINT, font=(FONT, 11)).pack(pady=(4, 0))
         try:
             item = self.canvas.create_window(cw // 2, max(90, ch // 2 - 40), window=holder,
                                              anchor="center", tags=("content",))
@@ -1987,6 +2108,9 @@ class MainWindow:
             if self._bg_parallax_job:
                 self.root.after_cancel(self._bg_parallax_job)
                 self._bg_parallax_job = None
+            if self._bg_sync_job:
+                self.root.after_cancel(self._bg_sync_job)
+                self._bg_sync_job = None
             if self._bg_window is not None:
                 self._bg_window.destroy()
                 self._bg_window = None
