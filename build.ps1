@@ -22,6 +22,7 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole `
   --hidden-import webview.platforms.edgechromium `
   --hidden-import webview.platforms.winforms `
   --hidden-import clr `
+  --hidden-import truststore `
   --collect-all webview `
   --collect-all tkwebview2 `
   --collect-all pythonnet `

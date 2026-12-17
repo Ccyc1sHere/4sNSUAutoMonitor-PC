@@ -3,24 +3,245 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 import paths
-from config import APP_DIR
+from config import APP_DIR, Config
 from version import APP_VERSION, GITHUB_REPO
 
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-UA = "4sAutoMonitorPC-Updater/1.1"
+RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+UA = "4sAutoMonitorPC-Updater/1.2"
+DEFAULT_PROXY_URL = "http://127.0.0.1:26561"
+log = logging.getLogger("4sAutoNotice")
+
+
+def _normalize_proxy(value: str) -> str:
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if "://" not in v:
+        v = "http://" + v
+    return v.rstrip("/")
+
+
+def _parse_proxy_server(server: str) -> dict:
+    server = (server or "").strip()
+    if not server:
+        return {}
+    out = {}
+    if "=" in server:
+        for part in server.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k = k.strip().lower()
+            v = _normalize_proxy(v)
+            if not v:
+                continue
+            if k in ("http", "https"):
+                out[k] = v
+            elif k in ("socks", "socks5"):
+                out["socks5"] = v
+    else:
+        v = _normalize_proxy(server)
+        if v:
+            out = {"http": v, "https": v}
+    if out.get("http") and not out.get("https"):
+        out["https"] = out["http"]
+    return out
+
+
+def _proxy_from_pac(url: str) -> dict:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme == "file":
+            path = urllib.request.url2pathname(parsed.path)
+            text = Path(path).read_text(encoding="utf-8", errors="ignore")
+        else:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(url, timeout=3) as resp:
+                text = resp.read(200000).decode("utf-8", errors="ignore")
+        candidates = re.findall(r"(?:PROXY|HTTPS)\s+([A-Za-z0-9_.\-\[\]:]+:\d+)", text, flags=re.I)
+        if candidates:
+            v = _normalize_proxy(candidates[0])
+            return {"http": v, "https": v}
+    except Exception:
+        pass
+    return {}
+
+
+def _windows_registry_proxy() -> dict:
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        try:
+            try:
+                enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            except Exception:
+                enable = 0
+            server = ""
+            try:
+                server, _ = winreg.QueryValueEx(key, "ProxyServer")
+            except Exception:
+                pass
+            pac = ""
+            try:
+                pac, _ = winreg.QueryValueEx(key, "AutoConfigURL")
+            except Exception:
+                pass
+        finally:
+            winreg.CloseKey(key)
+        if enable and server:
+            p = _parse_proxy_server(server)
+            if p:
+                return p
+        if pac:
+            p = _proxy_from_pac(pac)
+            if p:
+                return p
+    except Exception:
+        pass
+    return {}
+
+
+def _env_proxies() -> dict:
+    try:
+        raw = urllib.request.getproxies_environment()
+    except Exception:
+        raw = {}
+    out = {}
+    for k in ("http", "https"):
+        v = raw.get(k) or raw.get(k.upper()) or raw.get("all") or raw.get("ALL")
+        if v:
+            v = _normalize_proxy(v)
+            if v:
+                out[k] = v
+    if out.get("http") and not out.get("https"):
+        out["https"] = out["http"]
+    return out
+
+
+def resolve_proxies(mode: str | None = None, custom_url: str | None = None,
+                    cfg: Config | None = None) -> dict:
+    if cfg is None:
+        try:
+            cfg = Config()
+        except Exception:
+            cfg = None
+    if mode is None:
+        mode = cfg.get("update_proxy_mode", "system") if cfg else "system"
+    if custom_url is None:
+        custom_url = cfg.get("update_proxy_url", DEFAULT_PROXY_URL) if cfg else DEFAULT_PROXY_URL
+    mode = str(mode or "system").lower()
+    if mode == "direct":
+        return {}
+    if mode == "custom":
+        v = _normalize_proxy(custom_url or DEFAULT_PROXY_URL)
+        return {"http": v, "https": v} if v else {}
+    # system: Windows 注册表（含固定代理/PAC）优先，其次环境变量
+    reg = _windows_registry_proxy()
+    if reg:
+        return reg
+    env = _env_proxies()
+    return env
+
+
+def describe_proxy() -> dict:
+    try:
+        cfg = Config()
+    except Exception:
+        cfg = None
+    mode = cfg.get("update_proxy_mode", "system") if cfg else "system"
+    custom = cfg.get("update_proxy_url", DEFAULT_PROXY_URL) if cfg else DEFAULT_PROXY_URL
+    proxies = resolve_proxies(mode, custom, cfg)
+    return {"mode": mode, "custom": custom, "proxies": proxies,
+            "trust_store": bool(cfg.get("update_trust_store", True)) if cfg else True}
+
+
+class _SSLContextAdapter(HTTPAdapter):
+    def __init__(self, *args, ssl_context=None, **kwargs):
+        self._ssl_context = ssl_context
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args, **kwargs):
+        if self._ssl_context is not None:
+            kwargs["ssl_context"] = self._ssl_context
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args, **kwargs):
+        if self._ssl_context is not None:
+            kwargs["ssl_context"] = self._ssl_context
+        return super().proxy_manager_for(*args, **kwargs)
+
+
+def _make_session(proxies: dict, trust_store: bool = True) -> requests.Session:
+    sess = requests.Session()
+    sess.trust_env = False
+    if proxies:
+        sess.proxies.update(proxies)
+    if trust_store:
+        try:
+            import truststore
+            ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            sess.mount("https://", _SSLContextAdapter(ssl_context=ctx))
+        except Exception:
+            pass
+    return sess
+
+
+def _make_session_from_config():
+    try:
+        cfg = Config()
+        mode = cfg.get("update_proxy_mode", "system")
+        custom = cfg.get("update_proxy_url", DEFAULT_PROXY_URL)
+        trust = bool(cfg.get("update_trust_store", True))
+    except Exception:
+        mode, custom, trust = "system", DEFAULT_PROXY_URL, True
+    proxies = resolve_proxies(mode, custom)
+    return _make_session(proxies, trust), proxies
+
+
+def _friendly_error(exc: Exception) -> str:
+    msg = str(exc)
+    low = msg.lower()
+    if isinstance(exc, requests.exceptions.SSLError) or "certificate" in low or "ssl" in low:
+        return ("HTTPS 证书校验失败。若使用本地代理/加速器，请确认其证书已安装到 Windows 受信任根证书，"
+                "或在设置→更新中改用“打开发布页”下载后“选择本地更新包”。")
+    if (isinstance(exc, requests.exceptions.ProxyError) or "proxy" in low
+            or "tunnel" in low or "502" in low or "407" in low):
+        return (f"代理连接失败（{msg[:90]}）。请在设置→更新中选择“自定义代理”，"
+                f"填写加速器显示的监听地址（如 {DEFAULT_PROXY_URL}），或改用浏览器下载后本地导入。")
+    if isinstance(exc, requests.exceptions.Timeout) or "timed out" in low or "timeout" in low:
+        return "连接 GitHub 超时。请检查代理/加速器是否可用，或在设置→更新中调整代理模式，或使用浏览器下载后本地导入。"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return f"网络连接失败（{msg[:90]}）。请检查网络或代理设置，或使用浏览器下载后本地导入更新包。"
+    return f"检查更新失败：{exc.__class__.__name__}: {msg[:120]}"
+
+
+def _http_get(url: str, **kwargs):
+    sess, _proxies = _make_session_from_config()
+    try:
+        return sess.get(url, **kwargs)
+    finally:
+        sess.close()
 
 
 @dataclass
@@ -78,7 +299,7 @@ def compare_versions(left, right) -> int:
 
 def _json_asset(url: str) -> dict:
     try:
-        resp = requests.get(url, timeout=(10, 20), headers={
+        resp = _http_get(url, timeout=(10, 20), headers={
             "Accept": "application/json",
             "User-Agent": UA,
         })
@@ -94,7 +315,7 @@ def _json_asset(url: str) -> dict:
 def check_for_update(current: str = APP_VERSION) -> UpdateInfo:
     info = UpdateInfo(current_launcher=paths.launcher_version())
     try:
-        resp = requests.get(API_URL, timeout=(10, 20), headers={
+        resp = _http_get(API_URL, timeout=(12, 25), headers={
             "Accept": "application/vnd.github+json",
             "User-Agent": UA,
         })
@@ -161,11 +382,9 @@ def check_for_update(current: str = APP_VERSION) -> UpdateInfo:
             return info
         info.available = compare_versions(info.version, current) > 0
         return info
-    except requests.exceptions.SSLError:
-        info.error = "无法验证 GitHub 证书，请检查代理/VPN 或系统时间"
-        return info
     except Exception as exc:
-        info.error = f"检查更新失败：{exc.__class__.__name__}"
+        log.warning("检查更新失败: %r (proxy=%s)", exc, describe_proxy())
+        info.error = _friendly_error(exc)
         return info
 
 
@@ -179,23 +398,25 @@ def _download(url: str, suffix: str, size: int, digest: str,
             pass
     downloaded = 0
     sha = hashlib.sha256()
+    sess, _proxies = _make_session_from_config()
     try:
-        with requests.get(url, stream=True, timeout=(15, 60),
+        with sess:
+            with sess.get(url, stream=True, timeout=(15, 60),
                           headers={"User-Agent": UA}) as resp:
-            if resp.status_code != 200:
-                raise RuntimeError(f"下载失败 HTTP {resp.status_code}")
-            total = int(resp.headers.get("Content-Length") or size or 0)
-            with open(target, "wb") as fh:
-                for chunk in resp.iter_content(chunk_size=64 * 1024):
-                    if cancel is not None and cancel.is_set():
-                        raise DownloadCancelled()
-                    if not chunk:
-                        continue
-                    fh.write(chunk)
-                    sha.update(chunk)
-                    downloaded += len(chunk)
-                    if progress and total > 0:
-                        progress(min(100, int(downloaded * 100 / total)))
+                if resp.status_code != 200:
+                    raise RuntimeError(f"下载失败 HTTP {resp.status_code}")
+                total = int(resp.headers.get("Content-Length") or size or 0)
+                with open(target, "wb") as fh:
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        if cancel is not None and cancel.is_set():
+                            raise DownloadCancelled()
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        sha.update(chunk)
+                        downloaded += len(chunk)
+                        if progress and total > 0:
+                            progress(min(100, int(downloaded * 100 / total)))
         if size and downloaded != size:
             raise RuntimeError(f"下载大小不一致：{downloaded}/{size}")
         if digest.startswith("sha256:"):
@@ -205,12 +426,22 @@ def _download(url: str, suffix: str, size: int, digest: str,
         if not target.exists() or target.stat().st_size < 100:
             raise RuntimeError("更新文件异常")
         return target
-    except Exception:
+    except DownloadCancelled:
         try:
             if target.exists():
                 target.unlink()
         except Exception:
             pass
+        raise
+    except Exception as exc:
+        try:
+            if target.exists():
+                target.unlink()
+        except Exception:
+            pass
+        if isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError,
+                            requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+            raise RuntimeError(_friendly_error(exc)) from exc
         raise
 
 
@@ -229,6 +460,45 @@ def download_launcher(info: UpdateInfo, progress=None,
         raise ValueError("启动器下载地址为空")
     return _download(info.launcher_url, ".exe", info.launcher_size,
                      info.launcher_digest, progress, cancel)
+
+
+def validate_local_update(path: str | Path, current: str = APP_VERSION) -> tuple[str, Path]:
+    """校验用户手动选择的 app.pyz：合法 zipapp、可读版本、版本高于当前，复制到临时目录。"""
+    src = Path(path)
+    if not src.exists() or not src.is_file():
+        raise ValueError("所选文件不存在")
+    size = src.stat().st_size
+    if size < 100:
+        raise ValueError("所选文件过小，不是有效的 app.pyz")
+    if size > 60 * 1024 * 1024:
+        raise ValueError("所选文件过大，不是有效的 app.pyz")
+    if src.suffix.lower() not in (".pyz", ".zip", ".pyzw"):
+        raise ValueError("请选择 .pyz 更新包")
+    if not zipfile.is_zipfile(src):
+        raise ValueError("不是有效的 app.pyz 程序包（zip 校验失败）")
+    try:
+        with zipfile.ZipFile(src) as zf:
+            names = set(zf.namelist())
+            for required in ("__main__.py", "main.py", "version.py"):
+                if required not in names:
+                    raise ValueError(f"更新包缺少必要文件：{required}")
+            bad = zf.testzip()
+            if bad:
+                raise ValueError(f"更新包已损坏：{bad}")
+            text = zf.read("version.py").decode("utf-8", "ignore")
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"读取更新包失败：{exc}")
+    match = re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', text)
+    if not match:
+        raise ValueError("无法从更新包读取版本号")
+    version = match.group(1).strip()
+    if compare_versions(version, current) <= 0:
+        raise ValueError(f"所选版本 v{version} 不高于当前版本 v{current}，无需更新")
+    target = Path(tempfile.gettempdir()) / f"4sAutoMonitorPC-local-{version}.pyz"
+    shutil.copy2(src, target)
+    return version, target
 
 
 def can_self_update() -> bool:

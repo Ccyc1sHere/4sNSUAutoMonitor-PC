@@ -49,3 +49,4 @@ import typing
 import urllib.parse
 import winreg
 import zipimport
+import truststore

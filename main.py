@@ -85,6 +85,15 @@ def main() -> int:
         return selftest()
     if "--toast-test" in sys.argv:
         return 0 if notify.show_toast("4s活动监控", "打包版 Win11 弹窗测试") else 1
+    if "--proxy-selftest" in sys.argv:
+        try:
+            import truststore  # noqa: F401
+            import update as upd
+            log.info("proxy selftest ok: %s", upd.describe_proxy())
+            return 0
+        except Exception:
+            log.exception("proxy selftest failed")
+            return 1
     if "--webview-selftest" in sys.argv:
         try:
             import clr  # noqa: F401

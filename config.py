@@ -131,6 +131,9 @@ DEFAULT_CONFIG = {
     "background_gradient_end": "#7B61FF",
     "background_tone": 0.0,
     "background_auto_text": False,
+    "update_proxy_mode": "system",
+    "update_proxy_url": "http://127.0.0.1:26561",
+    "update_trust_store": True,
 }
 
 DEFAULT_SESSION = {

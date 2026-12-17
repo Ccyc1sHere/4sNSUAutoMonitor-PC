@@ -2761,6 +2761,14 @@ class SettingsDialog(tk.Toplevel):
         self.var_bg_grad_start = tk.StringVar(value=str(self.cfg.get("background_gradient_start", "#245FE6")))
         self.var_bg_grad_end = tk.StringVar(value=str(self.cfg.get("background_gradient_end", "#7B61FF")))
         self._bg_image_rel = str(self.cfg.get("background_image", "") or "")
+        self._proxy_labels = {"跟随系统代理": "system", "直连": "direct", "自定义代理": "custom"}
+        cur_proxy_mode = self.cfg.get("update_proxy_mode", "system")
+        self.var_update_proxy = tk.StringVar(
+            value=next((k for k, v in self._proxy_labels.items() if v == cur_proxy_mode), "跟随系统代理"))
+        self.var_update_proxy_url = tk.StringVar(
+            value=str(self.cfg.get("update_proxy_url", update.DEFAULT_PROXY_URL)))
+        self.var_update_trust_store = tk.BooleanVar(
+            value=bool(self.cfg.get("update_trust_store", True)))
         self.switches = []
         self._bg_loading = False
 
@@ -3168,17 +3176,106 @@ class SettingsDialog(tk.Toplevel):
         self.btn_check_update.pack(side=tk.RIGHT)
         self.lbl_update_status = tk.Label(card, text="", bg=WHITE, fg=SECONDARY,
                                           font=(FONT, 8), anchor="w", justify="left",
-                                          wraplength=520)
-        self.lbl_update_status.pack(fill=tk.X, padx=16, pady=(2, 10))
+                                          wraplength=540)
+        self.lbl_update_status.pack(fill=tk.X, padx=16, pady=(2, 6))
+        brow = tk.Frame(card, bg=WHITE)
+        brow.pack(fill=tk.X, padx=16, pady=(0, 12))
+        RoundedButton(brow, "打开发布页", self.open_releases_page, width=104, height=32,
+                      radius=16, bg=SOFT_BTN, fg=TEXT, hover_bg=SOFT_BTN_HOVER,
+                      parent_bg=WHITE, font=(FONT, 9)).pack(side=tk.LEFT)
+        RoundedButton(brow, "选择本地更新包", self.choose_local_update, width=126,
+                      height=32, radius=16, bg=PRIMARY_SOFT, fg=PRIMARY,
+                      hover_bg=BORDER, parent_bg=WHITE,
+                      font=(FONT, 9, "bold")).pack(side=tk.LEFT, padx=8)
+
+        card_net = self._card(page)
+        self._card_title(card_net, "更新网络 / 代理",
+                         "加速器开启时优先“跟随系统代理”；若为 PAC 模式或失败，可改用“自定义代理”填写监听端口")
+        row = tk.Frame(card_net, bg=WHITE)
+        row.pack(fill=tk.X, padx=16, pady=6)
+        tk.Label(row, text="代理模式", bg=WHITE, fg=TEXT, font=(FONT, 9)).pack(side=tk.LEFT)
+        self.cmb_update_proxy = ttk.Combobox(row, values=["跟随系统代理", "直连", "自定义代理"],
+                                             state="readonly", width=13, font=(FONT, 9))
+        self.cmb_update_proxy.set(self.var_update_proxy.get())
+        self.cmb_update_proxy.pack(side=tk.LEFT, padx=(8, 14))
+        tk.Label(row, text="自定义地址", bg=WHITE, fg=TEXT, font=(FONT, 9)).pack(side=tk.LEFT)
+        box = tk.Frame(row, bg=WHITE, highlightbackground=BORDER, highlightthickness=1)
+        box.pack(side=tk.LEFT, padx=(8, 0), fill=tk.X, expand=True)
+        tk.Entry(box, textvariable=self.var_update_proxy_url, font=(FONT, 9), bd=0,
+                 bg=WHITE, fg=TEXT, highlightthickness=0,
+                 insertbackground=TEXT).pack(fill=tk.X, padx=8, pady=5)
+        self._check_row(card_net, "使用 Windows 证书库校验 HTTPS（代理 CA 已安装到系统时勾选）",
+                        self.var_update_trust_store)
+        self.lbl_proxy_hint = tk.Label(card_net, text="", bg=WHITE, fg=HINT, font=(FONT, 8),
+                                       anchor="w", justify="left", wraplength=540)
+        self.lbl_proxy_hint.pack(fill=tk.X, padx=16, pady=(2, 10))
+        self._refresh_proxy_hint()
+
         card2 = self._card(page)
         self._card_title(card2, "更新机制")
-        for line in ("· 更新只下载 app.pyz（约 136KB），校验 SHA-256 后替换并重启",
+        for line in ("· 更新只下载 app.pyz（约 200KB），校验 SHA-256 后替换并重启",
                      "· 如果新版需要新启动器，更新页会提示并同时替换 exe",
                      "· 旧 app.pyz 自动保留为 app.pyz.bak，启动失败时回退",
+                     "· 代理/加速器导致在线更新失败时：点“打开发布页”在浏览器下载 app-*.pyz，",
+                     "  再点“选择本地更新包”导入，全程不需要程序内网络",
                      "· 配置保存在 %APPDATA%\\4sAutoNotice，更新不会丢失登录与设置"):
             tk.Label(card2, text=line, bg=WHITE, fg=SECONDARY, font=(FONT, 9),
-                     anchor="w", justify="left", wraplength=520).pack(fill=tk.X, padx=16, pady=3)
-        tk.Frame(card2, bg=WHITE, height=8).pack()
+                     anchor="w", justify="left", wraplength=540).pack(fill=tk.X, padx=16, pady=2)
+        tk.Frame(card2, bg=WHITE, height=6).pack()
+
+    def _refresh_proxy_hint(self):
+        try:
+            info = update.describe_proxy()
+            mode = info.get("mode", "system")
+            proxies = info.get("proxies") or {}
+            eff = proxies.get("https") or proxies.get("http") or ""
+            if mode == "direct":
+                label = "当前：直连（不使用代理）"
+            elif mode == "custom":
+                label = f"当前：自定义代理 {eff or self.var_update_proxy_url.get()}"
+            else:
+                label = ("当前：跟随系统代理 " + eff) if eff else "当前：系统未检测到代理，将尝试直连"
+            self.lbl_proxy_hint.configure(text=label)
+        except Exception:
+            pass
+
+    def open_releases_page(self):
+        try:
+            webbrowser.open(update.RELEASES_URL, new=2)
+            self.lbl_update_status.configure(
+                text="已打开浏览器发布页：请下载 app-x.y.z.pyz，再用“选择本地更新包”导入。", fg=SECONDARY)
+        except Exception:
+            messagebox.showinfo("发布页", update.RELEASES_URL, parent=self)
+
+    def choose_local_update(self):
+        if not update.can_self_update():
+            messagebox.showinfo("本地更新", "当前不是 launcher + app.pyz 运行模式，无法自动替换。", parent=self)
+            return
+        path = filedialog.askopenfilename(
+            parent=self, title="选择下载好的 app.pyz 更新包",
+            filetypes=[("app.pyz 更新包", "*.pyz"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            version, temp_path = update.validate_local_update(path, APP_VERSION)
+        except Exception as exc:
+            messagebox.showerror("更新包不可用", str(exc), parent=self)
+            self.lbl_update_status.configure(text="本地更新包校验失败：" + str(exc), fg=RED)
+            return
+        size = temp_path.stat().st_size if temp_path.exists() else 0
+        if not messagebox.askyesno(
+                "确认本地更新",
+                f"已选择 v{version} 更新包（{size / 1024:.0f} KB）。\n"
+                f"将从 v{APP_VERSION} 更新到 v{version}，仅替换 app.pyz 并重启。\n"
+                "注意：请确认该包与当前启动器版本兼容。是否继续？", parent=self):
+            return
+        try:
+            update.apply_update_and_restart(temp_path, None, os.getpid())
+        except Exception as exc:
+            messagebox.showerror("启动更新失败", str(exc), parent=self)
+            return
+        self._close()
+        self.app.on_quit()
 
     def _build_other_page(self):
         page = self._page("other")
@@ -3250,6 +3347,11 @@ class SettingsDialog(tk.Toplevel):
 
     # ------------------------------------------------------------ actions
     def check_update(self):
+        try:
+            self._apply_fields(save=True)
+            self._refresh_proxy_hint()
+        except Exception:
+            pass
         if not getattr(sys, "frozen", False) or not update.can_self_update():
             messagebox.showinfo(
                 "软件更新",
@@ -3503,6 +3605,10 @@ class SettingsDialog(tk.Toplevel):
             "background_color": self.var_bg_color.get(),
             "background_gradient_start": self.var_bg_grad_start.get(),
             "background_gradient_end": self.var_bg_grad_end.get(),
+            "update_proxy_mode": self._proxy_labels.get(self.cmb_update_proxy.get(), "system"),
+            "update_proxy_url": (self.var_update_proxy_url.get().strip()
+                                 or update.DEFAULT_PROXY_URL),
+            "update_trust_store": bool(self.var_update_trust_store.get()),
         }, save=save)
         code = self.var_code.get()
         if save:

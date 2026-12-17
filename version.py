@@ -1,3 +1,3 @@
 """PC 端版本与更新仓库配置。"""
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 GITHUB_REPO = "Ccyc1sHere/4sNSUAutoMonitor-PC"
